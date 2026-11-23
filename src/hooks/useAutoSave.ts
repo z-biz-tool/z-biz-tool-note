@@ -56,6 +56,11 @@ export const walStore = {
     }
   },
 
+  clearIfContent(filePath: string, content: string): void {
+    // A completed save may only remove its own snapshot, never newer edits.
+    if (this.readAll()[filePath]?.content === content) this.clear(filePath);
+  },
+
   readAll(): WalMap {
     try {
       const raw = localStorage.getItem(WAL_KEY);

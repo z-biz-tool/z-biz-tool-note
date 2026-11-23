@@ -1,22 +1,21 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { X, ChevronUp, ChevronDown, ArrowRight, Replace } from 'lucide-react';
 import { readSearchState } from '../lib/SearchEnhancedExtension';
+import { findSourceMatches, sourceMatchIndex, replaceSourceMatches, type TextRange } from '../lib/sourceSearch';
 
 interface FindReplaceProps {
   onClose: () => void;
   editor: any;
+  noteId: string;
+  source?: {
+    textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+    content: string;
+    onChange: (content: string) => void;
+  };
 }
 
-/**
- * 应用内查找替换条。
- *
- * 匹配、跳转、替换全部交给 SearchEnhanced 那一套命令（`search` / `nextMatch` /
- * `replaceCurrent` / `replaceAll`），这里只当它的遥控器：
- * 之前本组件自己写了一份正则和一份匹配表，插件状态里却是空的 ——
- * 于是「N 个匹配」数得出来、正文里一个高亮都不画（实测 searchMarks 为 0），
- * 两份匹配逻辑也迟早分叉。计数一律从插件状态读，不做第二次数。
- */
-export const FindReplace = ({ onClose, editor }: FindReplaceProps) => {
+// 富文本以 SearchEnhanced 为真源；源码只读写当前 textarea，不碰隐藏的 doc。
+export const FindReplace = ({ onClose, editor, noteId, source }: FindReplaceProps) => {
   const [findTerm, setFindTerm] = useState('');
   const [replaceTerm, setReplaceTerm] = useState('');
   const [matchCase, setMatchCase] = useState(false);
@@ -29,45 +28,99 @@ export const FindReplace = ({ onClose, editor }: FindReplaceProps) => {
     findInputRef.current?.focus();
   }, []);
 
-  const sync = useCallback(() => {
-    if (!editor) return;
-    const s = readSearchState(editor.state);
-    setTotal(s.total);
-    setIndex(s.index);
-  }, [editor]);
+  const textareaRef = source?.textareaRef;
+  const sourceContent = source?.content;
+  const selectionOf = (el: HTMLTextAreaElement): TextRange => ({ from: el.selectionStart, to: el.selectionEnd });
+  const options = { caseSensitive: matchCase, wholeWord };
 
-  // 关掉条子要顺手清掉高亮，不然黄色块会一直留在正文里
+  const sync = useCallback(() => {
+    const el = textareaRef?.current;
+    if (el) {
+      const matches = findSourceMatches(el.value, findTerm, { caseSensitive: matchCase, wholeWord });
+      setTotal(matches.length);
+      setIndex(sourceMatchIndex(matches, selectionOf(el)));
+    } else if (editor) {
+      const s = readSearchState(editor.state);
+      setTotal(s.total);
+      setIndex(s.index);
+    }
+  }, [editor, textareaRef, findTerm, matchCase, wholeWord]);
+
+  // 包括正常编辑、切笔记和用户手动移动 textarea 选区。
+  useEffect(() => {
+    const el = textareaRef?.current;
+    el?.addEventListener('select', sync);
+    editor?.on('transaction', sync);
+    return () => {
+      el?.removeEventListener('select', sync);
+      editor?.off('transaction', sync);
+    };
+  }, [editor, textareaRef, noteId, sync]);
+
   useEffect(() => () => { editor?.commands.clearSearch(); }, [editor]);
 
   useEffect(() => {
-    if (!editor) return;
-    if (!findTerm) {
-      editor.commands.clearSearch();
-      setTotal(0);
-      setIndex(-1);
+    const el = textareaRef?.current;
+    if (el) {
+      const matches = findSourceMatches(el.value, findTerm, { caseSensitive: matchCase, wholeWord });
+      const at = sourceMatchIndex(matches, selectionOf(el));
+      if (at >= 0) el.setSelectionRange(matches[at].from, matches[at].to);
+      sync();
       return;
     }
-    editor.commands.search(findTerm, { caseSensitive: matchCase, wholeWord });
+    if (!editor) return;
+    if (!findTerm) editor.commands.clearSearch();
+    else editor.commands.search(findTerm, { caseSensitive: matchCase, wholeWord });
     sync();
-  }, [editor, findTerm, matchCase, wholeWord, sync]);
+  }, [editor, textareaRef, noteId, findTerm, matchCase, wholeWord, sync]);
 
-  const goNext = () => { editor?.commands.nextMatch(); sync(); };
-  const goPrev = () => { editor?.commands.prevMatch(); sync(); };
+  // Recount after typing without moving the user's caret.
+  useEffect(() => { sync(); }, [sourceContent, sync]);
 
-  const replaceOne = () => {
-    if (!editor || total === 0) return;
-    editor.commands.replaceCurrent(replaceTerm);
-    // 替换后插件会自己重算匹配；这里再补一次 search 让「第几个」和正文对齐
-    if (findTerm) editor.commands.search(findTerm, { caseSensitive: matchCase, wholeWord });
-    sync();
-  };
-
-  const replaceAll = () => {
-    if (!editor || total === 0) return;
-    editor.commands.replaceAll(replaceTerm);
-    if (findTerm) editor.commands.search(findTerm, { caseSensitive: matchCase, wholeWord });
+  const selectSource = (el: HTMLTextAreaElement, range: TextRange) => {
+    const keepFindFocus = document.activeElement === findInputRef.current;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(range.from, range.to);
+    if (keepFindFocus) findInputRef.current?.focus({ preventScroll: true });
+    // Native textarea selection does not reliably scroll when changed by script.
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24;
+    el.scrollTop = Math.max(0, (el.value.slice(0, range.from).split('\n').length - 1) * lineHeight - el.clientHeight / 2);
     sync();
   };
+
+  const navigate = (direction: -1 | 1) => {
+    const el = textareaRef?.current;
+    if (el) {
+      const matches = findSourceMatches(el.value, findTerm, options);
+      const at = sourceMatchIndex(matches, selectionOf(el), direction);
+      if (at >= 0) selectSource(el, matches[at]);
+    } else {
+      if (direction === 1) editor?.commands.nextMatch();
+      else editor?.commands.prevMatch();
+      sync();
+    }
+  };
+  const goNext = () => navigate(1);
+  const goPrev = () => navigate(-1);
+
+  const replace = (all: boolean) => {
+    const el = textareaRef?.current;
+    if (el && source) {
+      const result = replaceSourceMatches(el.value, findTerm, replaceTerm, options, selectionOf(el), all);
+      if (result.text !== el.value) {
+        el.value = result.text;
+        source.onChange(result.text);
+      }
+      selectSource(el, result.selection);
+    } else if (editor && total > 0) {
+      if (all) editor.commands.replaceAll(replaceTerm);
+      else editor.commands.replaceCurrent(replaceTerm);
+      if (findTerm) editor.commands.search(findTerm, options);
+      sync();
+    }
+  };
+  const replaceOne = () => replace(false);
+  const replaceAll = () => replace(true);
 
   const close = () => {
     editor?.commands.clearSearch();

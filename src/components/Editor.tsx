@@ -49,7 +49,7 @@ import { Toolbar } from './Toolbar';
 import { FindReplace } from './FindReplace';
 import { EmojiPicker } from './EmojiPicker';
 import { Minimap } from './Minimap';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { electronAPI, errText } from '../lib/electronAPI';
 import { notify } from '../lib/dialogs';
 import { readSearchState } from '../lib/SearchEnhancedExtension';
@@ -74,6 +74,7 @@ const lowlight = createLowlight({
 });
 
 interface EditorProps {
+  noteId: string;
   content: string;
   onChange: (content: string) => void;
   title: string;
@@ -108,6 +109,7 @@ interface EditorProps {
 }
 
 export const Editor = ({
+  noteId,
   content,
   onChange,
   title,
@@ -146,6 +148,9 @@ export const Editor = ({
   }, []);
   const [scrollContainerEl, setScrollContainerEl] = useState<HTMLDivElement | null>(null);
   const noteIdRef = useRef<string>('');
+  const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const liveEditorRef = useRef({ noteId, editorMode, onChange });
+  liveEditorRef.current = { noteId, editorMode, onChange };
   // 编辑器当前「往返态」的内容指纹：onUpdate 时记下 App 侧收到的 markdown。
   // 外部更新检测靠它比对——**不能**用 editor.getMarkdown() 当基准（650KB 文档
   // 序列化本身就是卡顿源），也不能用 App 传进来的原始 source（编辑器回传的是
@@ -154,7 +159,7 @@ export const Editor = ({
   // 编辑器状态 LRU 缓存：上限 30（多标签用户）
   // Map 保持插入顺序；超出时淘汰最早插入的 key（FIFO，等同 LRU 近似）
   // 真实 LRU 需记录访问时间，鉴于切换频次不高，FIFO 已足够
-  const stateCacheRef = useRef<Map<string, any>>(new Map());
+  const stateCacheRef = useRef<Map<string, { state: any; content: string }>>(new Map());
   const EDITOR_CACHE_LIMIT = 30;
 
   // useEditor 的配置只在首次创建时生效，扩展里捕获的回调会一直是第一帧的闭包
@@ -269,11 +274,14 @@ export const Editor = ({
     ],
     content,
     onUpdate: ({ editor }) => {
+      const live = liveEditorRef.current;
+      // A hidden/still-switching rich document must never overwrite the source buffer.
+      if (live.editorMode === 'source' || live.noteId !== noteIdRef.current) return;
       const markdown = editor.getMarkdown();
       // 记下 App 侧已经收到的往返态：之后 App 把同一个值传回来时，
       // 不该被当成"外部更新"再灌一遍。
       lastSyncedRef.current = markdown;
-      onChange(markdown);
+      live.onChange(markdown);
       // 防抖更新统计信息和标题列表
       if (updateTimerRef.current) clearTimeout(updateTimerRef.current);
       updateTimerRef.current = window.setTimeout(() => {
@@ -294,13 +302,13 @@ export const Editor = ({
     }
   }, [editor, editorRef]);
 
-  // 切换笔记时缓存/恢复编辑器状态（含 undo/redo 历史）
-  useEffect(() => {
-    if (!editor) return;
+  // Rich doc must be ready before FindReplace's passive search effect runs.
+  useLayoutEffect(() => {
+    if (!editor || editorMode === 'source') return;
 
     // 缓存当前笔记的编辑器状态（含 undo/redo 历史）
-    if (noteIdRef.current && noteIdRef.current !== currentFilePath) {
-      stateCacheRef.current.set(noteIdRef.current, editor.view.state);
+    if (noteIdRef.current && noteIdRef.current !== noteId) {
+      stateCacheRef.current.set(noteIdRef.current, { state: editor.view.state, content: lastSyncedRef.current });
       // 限制缓存大小，避免内存泄漏
       if (stateCacheRef.current.size > EDITOR_CACHE_LIMIT) {
         const firstKey = stateCacheRef.current.keys().next().value;
@@ -308,26 +316,24 @@ export const Editor = ({
       }
     }
 
-    // 源码模式下 textarea 才是编辑对象：这里再 setContent 会把用户刚敲的原文按渲染后的文档盖掉
-    if (editorMode === 'source') return;
     // 切换到新笔记：直接替换 doc
     // 注：之前用 rAF + opacity 0 做切换过渡，macOS 失焦时 rAF 被节流会导致容器
     // 永久 opacity 0（"白屏，要切到其他 app 再回来才恢复"）。已撤掉，简单 setContent
     // 反而不会卡住——marked.parse + ProseMirror 重建是同步的，浏览器下一帧就 paint 新内容。
     // 是否刚刚程序性替换了整篇文档
     let docReplaced = false;
-    if (currentFilePath !== noteIdRef.current) {
-      const cached = stateCacheRef.current.get(currentFilePath);
-      if (cached) {
-        // 恢复缓存的状态（保留 undo 历史）
-        editor.view.updateState(cached);
+    if (noteId !== noteIdRef.current) {
+      const cached = stateCacheRef.current.get(noteId);
+      if (cached && cached.content === content) {
+        // 源码可能在该笔记隐藏时改过：只恢复内容仍一致的缓存。
+        editor.view.updateState(cached.state);
       } else {
         // 新笔记：解析 markdown 并替换 doc
         // emitUpdate:false —— setContent 默认会触发 onUpdate，会被当成"用户编辑"，
         // 导致刚打开的笔记立刻标成未保存并 2 秒后自动写盘（把 markdown 往返归一化后覆盖原文件）。
         editor.commands.setContent(content, { contentType: 'markdown', emitUpdate: false });
       }
-      noteIdRef.current = currentFilePath;
+      noteIdRef.current = noteId;
       docReplaced = true;
     } else if (content !== lastSyncedRef.current && content !== editor.getMarkdown()) {
       // 同一笔记内容**真的**被外部改了（搜索替换、AI 改写、frontmatter 写回）。
@@ -352,7 +358,7 @@ export const Editor = ({
       updateHeadingsRef.current();
       updateWikiLinksRef.current();
     }
-  }, [content, editor, currentFilePath, editorMode]);
+  }, [content, editor, noteId, editorMode]);
 
   // 搜索结果跳转：先让 SearchEnhanced 画好高亮，再把光标放到第一处匹配上。
   // 侧栏那一行明明印着 L6，以前点击却只传路径 —— 打开后停在文首，行号等于假的。
@@ -371,7 +377,7 @@ export const Editor = ({
   useEffect(() => {
     return () => {
       if (editor && noteIdRef.current) {
-        stateCacheRef.current.set(noteIdRef.current, editor.view.state);
+        stateCacheRef.current.set(noteIdRef.current, { state: editor.view.state, content: lastSyncedRef.current });
         // 限制缓存大小，避免内存泄漏
         if (stateCacheRef.current.size > EDITOR_CACHE_LIMIT) {
           const firstKey = stateCacheRef.current.keys().next().value;
@@ -381,23 +387,10 @@ export const Editor = ({
     };
   }, [editor]);
 
-  // 源码模式：真的拿一个 textarea 编辑 Markdown 原文。
-  // 以前这里只是给 .ProseMirror 挂一个 .source-mode 类（CSS 早就是按 textarea 写的：mono + pre-wrap
-  // + 32px 内边距），可界面却写着"切到源码模式：直接编辑 Markdown 原文" —— 实际改的还是渲染后的树，
-  // 表格、标题、双链全都碰不到原文。
-  const [sourceText, setSourceText] = useState<string | null>(null);
+  // Source is the parent's current buffer, not an effect-delayed copy of the previous tab.
   useEffect(() => {
-    if (!editor) return;
-    const element = editor.view.dom;
-    if (editorMode === 'source') {
-      element.classList.add('source-mode');
-      // content 就是上层喂进来的正文 markdown（编辑器每次改动都会 onChange 上来），拿它当源文本
-      setSourceText(content ?? editor.getMarkdown());
-    } else {
-      element.classList.remove('source-mode');
-      setSourceText(null);
-    }
-  }, [editorMode, editor, content]);
+    editor?.view.dom.classList.toggle('source-mode', editorMode === 'source');
+  }, [editorMode, editor]);
 
   // Focus mode
   useEffect(() => {
@@ -687,7 +680,9 @@ export const Editor = ({
 
       {showFindReplace && (
         <FindReplace
-          editor={editor}
+          editor={editorMode === 'source' ? null : editor}
+          noteId={noteId}
+          source={editorMode === 'source' ? { textareaRef: sourceTextareaRef, content, onChange } : undefined}
           onClose={onToggleFindReplace}
         />
       )}
@@ -708,21 +703,18 @@ export const Editor = ({
           <div className="editor-content">
             {/* 编辑器本体只隐藏不卸载：拔掉 EditorContent 会连 ProseMirror 的 DOM 一起拆掉，
                 撤销栈、光标、节点视图全得重建 */}
-            <div style={{ display: sourceText === null ? 'block' : 'none' }}>
+            <div style={{ display: editorMode === 'source' ? 'none' : 'block' }}>
               <EditorContent editor={editor} />
             </div>
-            {sourceText !== null && (
+            {editorMode === 'source' && (
               <textarea
+                key={noteId}
+                ref={sourceTextareaRef}
                 className="source-textarea"
-                value={sourceText}
+                value={content}
                 spellCheck={false}
                 aria-label="Markdown 源码"
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setSourceText(v);
-                  // 同步给上层：脏标记、自动保存、WAL 全都照原来的路子走
-                  onChange(v);
-                }}
+                onChange={(e) => onChange(e.target.value)}
               />
             )}
           </div>

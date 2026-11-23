@@ -56,6 +56,7 @@ import { useFileWatcher, useNoteUpdated } from './hooks/useFileWatcher';
 import { parseFrontmatter, setFrontmatterAliases, setFrontmatterTags, stripFrontmatter, withFrontmatter } from './lib/frontmatter';
 import { normalizeEmptyTaskItems } from './lib/markdownWrite';
 import { decideExternalChange, selfWriteOf } from './lib/selfWrites';
+import { applySavedSnapshot, createNoteSaver, sameNote } from './lib/noteSave';
 import { useKeyboard } from './hooks/useKeyboard';
 import { useWindowWidth, sidebarMaxWidth } from './hooks/useWindowSize';
 import type { KeyboardShortcut } from './lib/keyboardShortcuts';
@@ -322,16 +323,42 @@ const App = () => {
     setActiveTabId(note.id);
   }, []);
 
-  // 更新当前激活标签的局部字段
-  const updateActiveTab = useCallback((patch: Partial<Note>) => {
-    setOpenTabs(prev => prev.map(t => (t.id === activeTabId ? { ...t, ...patch } : t)));
-  }, [activeTabId]);
+  const noteSaverRef = useRef<ReturnType<typeof createNoteSaver> | null>(null);
+  if (!noteSaverRef.current) {
+    noteSaverRef.current = createNoteSaver({
+      writeFile,
+      wal: walStore,
+      getNote: identity => openTabsRef.current.find(t => sameNote(t, identity))
+        ?? (sameNote(splitNoteRef.current, identity) ? splitNoteRef.current : null),
+      commit: (snapshot, path) => {
+        const apply = (note: Note) => applySavedSnapshot(note, snapshot, path);
+        openTabsRef.current = openTabsRef.current.map(apply);
+        if (splitNoteRef.current) splitNoteRef.current = apply(splitNoteRef.current);
+        setOpenTabs(prev => prev.map(apply));
+        setSplitNote(prev => prev ? apply(prev) : prev);
+      },
+    });
+  }
 
-  // 更新指定笔记（用于分屏右窗格）
+  // 两个窗格共享同一笔记；同步 ref/WAL 后再排 React 更新，异步保存不会读到旧输入。
   const updateNote = useCallback((id: string, patch: Partial<Note>) => {
-    setOpenTabs(prev => prev.map(t => (t.id === id ? { ...t, ...patch } : t)));
-    setSplitNote(prev => (prev && prev.id === id ? { ...prev, ...patch } : prev));
+    const apply = (note: Note) => note.id === id ? { ...note, ...patch } : note;
+    openTabsRef.current = openTabsRef.current.map(apply);
+    if (splitNoteRef.current) splitNoteRef.current = apply(splitNoteRef.current);
+    const live = openTabsRef.current.find(t => t.id === id) ?? splitNoteRef.current;
+    if (live?.id === id && live.isDirty) noteSaverRef.current!.stage(live);
+    setOpenTabs(prev => prev.map(apply));
+    setSplitNote(prev => prev ? apply(prev) : prev);
   }, []);
+
+  const updateActiveTab = useCallback((patch: Partial<Note>) => {
+    if (activeTabId) updateNote(activeTabId, patch);
+  }, [activeTabId, updateNote]);
+
+  // Also stage edits made through restoration/frontmatter and other state setters.
+  useEffect(() => {
+    for (const note of openTabsRef.current) if (note.isDirty) noteSaverRef.current!.stage(note);
+  }, [openTabs]);
 
   // 关闭标签（含未保存提示）
   // 给用户看的标签名：与标签栏、窗口标题同一套（撞名带目录后缀）。
@@ -825,9 +852,8 @@ const App = () => {
    * lastSaved 是「已保存 HH:MM」唯一的数据来源，读不到盘上时间时也要把这一笔记下来，
    * 否则会一直挂着上一次保存（甚至打开）的那一刻（实测 13:57 保存后仍显示 13:47）。
    */
-  const updateActiveTabRef = useRef<((patch: Partial<Note>) => void) | null>(null);
   const syncMtime = useCallback(async (filePath: string, opts: {
-    isCurrent?: boolean; isSplit?: boolean; afterSave?: boolean;
+    isCurrent?: boolean; isSplit?: boolean; afterSave?: boolean; noteId?: string;
   } = {}) => {
     const { isCurrent = true, isSplit = false, afterSave = false } = opts;
     let mtime: string | null = null;
@@ -839,12 +865,15 @@ const App = () => {
     if (!mtime && !afterSave) return;
     const stamp = mtime || formatMtime();
     // 顺手把标签自己的"已知盘上时间"更新掉：切回这个标签时靠它判断盘有没有又被人动过
-    if (isCurrent) {
-      const t = openTabsRef.current.find(x => x.id === activeTabIdRef.current);
-      if (t) updateActiveTabRef.current({ lastModified: stamp });
-    }
-    if (isCurrent) setLastSaved(stamp);
-    if (isSplit) setLastSavedSplit(stamp);
+    const matches = (note: Note | null | undefined) => note?.filePath === filePath
+      && (!opts.noteId || note.id === opts.noteId);
+    const apply = (note: Note) => matches(note) ? { ...note, lastModified: stamp } : note;
+    openTabsRef.current = openTabsRef.current.map(apply);
+    if (splitNoteRef.current) splitNoteRef.current = apply(splitNoteRef.current);
+    setOpenTabs(prev => prev.map(apply));
+    setSplitNote(prev => prev ? apply(prev) : prev);
+    if (isCurrent && matches(openTabsRef.current.find(x => x.id === activeTabIdRef.current))) setLastSaved(stamp);
+    if (isSplit && matches(splitNoteRef.current)) setLastSavedSplit(stamp);
   }, []);
 
   const handleExternalChange = useCallback(async (filePath: string) => {
@@ -907,7 +936,6 @@ const App = () => {
   }, [updateActiveTab, readFile, showToast, syncMtime]);
 
   handleExternalChangeRef.current = handleExternalChange;
-  updateActiveTabRef.current = updateActiveTab;
 
   // 切到一个"有未保存改动"的标签时先看盘上的 mtime：只有它比标签记着的更新才读盘对账。
   // 不能只比内容 —— 落盘走 prepareMarkdownForWrite（双链的 \\[\\[ 还原等），
@@ -1435,6 +1463,7 @@ const App = () => {
           <>
             {fmElement}
             <Editor
+            noteId={note.id}
             content={editableBody}
             onChange={body => handleSplitContentChange(writeBack(body))}
             title={note.title}
@@ -1464,6 +1493,7 @@ const App = () => {
         <>
           {fmElement}
           <Editor
+            noteId={note.id}
             content={editableBody}
             onChange={body => handleContentChange(writeBack(body))}
             title={note.title}
@@ -1580,74 +1610,74 @@ const App = () => {
     showToast(tr('toast', 'discardedStaged'));
   }, [refreshWal, showToast]);
 
-  const handleSave = useCallback(async () => {
-    if (!currentNote || !currentNote.isDirty) return;
-    if (currentNote.filePath) {
-      setMainSaveState('saving');
-      // 先暂存再写盘：useAutoSave 承诺的"防抖/写入途中被强退也能恢复"只有在这一笔才成立
-      walStore.write(currentNote.filePath, currentNote.content);
-      try {
-        await writeFile(currentNote.filePath, currentNote.content);
-      } catch (e) {
-        // 写入失败：不更新 isDirty，写 WAL 兜底，toast 告知用户
-        walStore.write(currentNote.filePath, currentNote.content);
-        setMainSaveState('error');
-        refreshWal();
-        showToast(tr('toast', 'saveFailedStaged').replace('{err}', errText(e)), 'error');
-        return;
-      }
-      // 写入成功后再清理 WAL（refreshWal：横幅读的是 state，不清的话它会一直挂着
-      // 一条已经落盘的"未写入"提示，点「恢复」还会把旧内容盖回编辑器）
-      walStore.clear(currentNote.filePath);
-      refreshWal();
-      setMainSaveState('saved');
-      // 创建备份（版本历史）—— 节流：同文件 5 分钟内不重复备份。
-      // 整段都要包起来：这里抛过一次（节流表反序列化坏掉）就直接把后面的
-      // 清脏标记、更新"已保存 HH:MM"、toast 全部跳过 —— 内容已经落盘，界面却永远说没保存。
-      try {
-        if (shouldCreateBackup(currentNote.filePath)) {
-          mustSucceed(await electronAPI.invoke('create-backup', currentNote.filePath, currentNote.content));
-          markBackedUp(currentNote.filePath);
-        }
-      } catch (e) {
-        console.warn('创建备份失败:', errText(e));
-      }
-      updateActiveTab({ isDirty: false });
-      await syncMtime(currentNote.filePath, { isCurrent: true, afterSave: true });
-      showToast(tr('toast', 'saved'), 'success');
-      // 索引/标签/图都由 Rust 的 note-updated 事件增量更新了，这里只剩反向链接要重查。
-      // 浏览器演示模式没有这个事件通道，才退化成整库 read-all-notes。
-      if (!electronAPI.isTauri && currentDir) void refreshKnowledgeIndex(currentDir);
-      if (currentDir) refreshBacklinks();
-    } else {
-      handleSaveAs();
-    }
-  }, [currentNote, writeFile, currentDir, refreshKnowledgeIndex, refreshBacklinks, updateActiveTab, showToast, syncMtime]);
-  handleSaveRef.current = handleSave;
+  const saveFeedback = useCallback((note: Note, state: 'saving' | 'saved' | 'error') => {
+    const main = openTabsRef.current.find(t => t.id === activeTabIdRef.current);
+    const feedback = (live: Note) => state === 'saved' && live.isDirty ? 'dirty' : state;
+    if (sameNote(main, note)) setMainSaveState(feedback(main));
+    if (sameNote(splitNoteRef.current, note)) setSplitSaveState(feedback(splitNoteRef.current));
+  }, []);
+
+  useEffect(() => {
+    setMainSaveState(currentNote?.isDirty ? 'dirty' : 'idle');
+  }, [currentNote?.id, currentNote?.content, currentNote?.title]);
+  useEffect(() => {
+    setSplitSaveState(splitNote?.isDirty ? 'dirty' : 'idle');
+  }, [splitNote?.id, splitNote?.content, splitNote?.title]);
 
   const handleSaveAs = useCallback(async () => {
-    if (!currentNote) return;
-    const title = currentNote.title || '未命名';
+    const note = openTabsRef.current.find(t => t.id === activeTabIdRef.current);
+    if (!note) return;
+    const title = note.title || '未命名';
     const result = await showSaveDialog(`~/Documents/${title}.md`);
-    if (!result.canceled && result.filePath) {
-      try {
-        await writeFile(result.filePath, currentNote.content);
-      } catch (e) {
-        // 没写成就不改标签指向：否则一条不存在的文件被当成已保存（脏标记清掉后
-        // 关标签就全没了，WAL 又只在写失败那条路径里兜底）
-        showToast(tr('toast', 'saveAsFailed').replace('{err}', errText(e)), 'error');
-        return;
-      }
-      updateActiveTab({
-        filePath: result.filePath,
-        isDirty: false,
-        title: displayName(result.filePath) || title,
-      });
-      // 另存为之后也要对上时间戳：状态栏「已保存 HH:MM」和外部修改检测都读它
-      await syncMtime(result.filePath, { isCurrent: true, afterSave: true });
+    if (result.canceled || !result.filePath) return;
+    saveFeedback(note, 'saving');
+    try {
+      // The dialog may outlive a tab switch; resolve the original identity, not activeTabId.
+      const saved = await noteSaverRef.current!.save(note, result.filePath);
+      if (!saved) return;
+      saveFeedback({ ...saved, filePath: result.filePath }, 'saved');
+      await syncMtime(result.filePath, { isCurrent: true, isSplit: true, afterSave: true, noteId: saved.id });
       showToast(tr('toast', 'saved'), 'success');
+    } catch (e) {
+      saveFeedback(note, 'error');
+      showToast(tr('toast', 'saveAsFailed').replace('{err}', errText(e)), 'error');
+    } finally {
+      refreshWal();
     }
-  }, [currentNote, writeFile, showSaveDialog, showToast, updateActiveTab, syncMtime]);
+  }, [showSaveDialog, showToast, syncMtime, saveFeedback, refreshWal]);
+
+  const handleSave = useCallback(async () => {
+    const note = openTabsRef.current.find(t => t.id === activeTabIdRef.current);
+    if (!note?.isDirty) return;
+    if (!note.filePath) return handleSaveAs();
+    saveFeedback(note, 'saving');
+    let saved: Note | null;
+    try {
+      saved = await noteSaverRef.current!.save(note);
+    } catch (e) {
+      saveFeedback(note, 'error');
+      refreshWal();
+      showToast(tr('toast', 'saveFailedStaged').replace('{err}', errText(e)), 'error');
+      return;
+    }
+    if (!saved) return;
+    refreshWal();
+    saveFeedback(saved, 'saved');
+    // Backup/mtime are metadata only: never clear dirty after awaiting either one.
+    try {
+      if (shouldCreateBackup(note.filePath)) {
+        mustSucceed(await electronAPI.invoke('create-backup', note.filePath, saved.content));
+        markBackedUp(note.filePath);
+      }
+    } catch (e) {
+      console.warn('创建备份失败:', errText(e));
+    }
+    await syncMtime(note.filePath, { isCurrent: true, isSplit: true, afterSave: true, noteId: saved.id });
+    showToast(tr('toast', 'saved'), 'success');
+    if (!electronAPI.isTauri && currentDir) void refreshKnowledgeIndex(currentDir);
+    if (currentDir) refreshBacklinks();
+  }, [handleSaveAs, currentDir, refreshKnowledgeIndex, refreshBacklinks, showToast, syncMtime, saveFeedback, refreshWal]);
+  handleSaveRef.current = handleSave;
 
   const handleExportHtml = useCallback(async () => {
     if (!currentNote) return;
@@ -1684,36 +1714,33 @@ const App = () => {
   // 分屏右窗格的保存（独立防抖）
   const splitDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleSaveSplit = useCallback(async () => {
-    if (!splitNote || !splitNote.isDirty || !splitNote.filePath) return;
-    setSplitSaveState('saving');
-    walStore.write(splitNote.filePath, splitNote.content);
+    const note = splitNoteRef.current;
+    if (!note?.isDirty || !note.filePath) return;
+    saveFeedback(note, 'saving');
+    let saved: Note | null;
     try {
-      await writeFile(splitNote.filePath, splitNote.content);
+      saved = await noteSaverRef.current!.save(note);
     } catch (e) {
-      walStore.write(splitNote.filePath, splitNote.content);
-      setSplitSaveState('error');
+      saveFeedback(note, 'error');
       refreshWal();
       showToast(tr('toast', 'splitSaveFailed').replace('{err}', errText(e)), 'error');
       return;
     }
-    walStore.clear(splitNote.filePath);
+    if (!saved) return;
     refreshWal();
-    setSplitSaveState('saved');
-    // 分屏同样需要版本历史（之前漏掉，P0 缺陷）。
-    // 和主窗格一样整段兜住：记账抛错不能把清脏标记那段带走。
+    saveFeedback(saved, 'saved');
     try {
-      if (shouldCreateBackup(splitNote.filePath)) {
-        mustSucceed(await electronAPI.invoke('create-backup', splitNote.filePath, splitNote.content));
-        markBackedUp(splitNote.filePath);
+      if (shouldCreateBackup(note.filePath)) {
+        mustSucceed(await electronAPI.invoke('create-backup', note.filePath, saved.content));
+        markBackedUp(note.filePath);
       }
     } catch (e) {
       console.warn('分屏创建备份失败:', errText(e));
     }
-    updateNote(splitNote.id, { isDirty: false });
-    await syncMtime(splitNote.filePath, { isCurrent: false, isSplit: true, afterSave: true });
+    await syncMtime(note.filePath, { isCurrent: true, isSplit: true, afterSave: true, noteId: saved.id });
     if (!electronAPI.isTauri && currentDir) void refreshKnowledgeIndex(currentDir);
     if (currentDir) refreshBacklinks();
-  }, [splitNote, writeFile, currentDir, refreshKnowledgeIndex, refreshBacklinks, updateNote, showToast, syncMtime]);
+  }, [currentDir, refreshKnowledgeIndex, refreshBacklinks, showToast, syncMtime, saveFeedback, refreshWal]);
   handleSaveSplitRef.current = handleSaveSplit;
 
   // ===== 后台标签的落盘兜底 =====
@@ -1743,30 +1770,18 @@ const App = () => {
           // 读不到盘上时间就不能断定"没被外部改过"；至少留痕，不要让覆盖发生得无声无息
           console.warn('[note] 关闭前对账时读不到盘上修改时间，仍按本标签内容保存:', path, e);
         }
-        walStore.write(path, t.content);
         try {
-          await writeFile(path, t.content);
+          const saved = await noteSaverRef.current!.save(t);
+          if (saved) await syncMtime(path, { isCurrent: false, afterSave: true, noteId: saved.id });
         } catch (e) {
-          // 已经暂存过了，这里只负责把原因说给用户
           showToast(tr('toast', 'bgSaveFailed').replace('{name}', displayName(path) || path).replace('{err}', errText(e)), 'error');
-          continue;
         }
-        walStore.clear(path);
-        let stamp = formatMtime();
-        try {
-          stamp = String(mustSucceed(await electronAPI.invoke('get-file-modified', path)) || stamp);
-        } catch (e) {
-          console.warn('[note] 保存后读不到新的盘上时间，先用本机时间占位:', path, e);
-        }
-        // lastModified 必须一起对上：不然下次这篇被外部改动对账时会把自家写入当成外部修改，
-        // 弹「丢弃本地并重新加载」——那是另一种丢内容的方式。
-        updateNote(t.id, { isDirty: false, lastModified: stamp });
       }
       if (pending.length) refreshWal();
     } finally {
       flushingRef.current = false;
     }
-  }, [writeFile, updateNote, showToast, refreshWal]);
+  }, [syncMtime, showToast, refreshWal]);
   flushAllDirtyRef.current = flushAllDirty;
 
   useEffect(() => {
