@@ -528,7 +528,10 @@ pub fn delete_note(id: String) {
     let src = notes_dir().join(format!("{}.md", id));
     let dst = trash_dir().join(format!("{}.md", id));
     if src.exists() {
-        let _ = fs::rename(&src, &dst);
+        // 失败至少留痕：静默吞掉时前端以为删了，文件却还在原地
+        if let Err(e) = fs::rename(&src, &dst) {
+            eprintln!("[delete_note] 移入回收站失败 ({}): {}", id, e);
+        }
     }
 }
 
@@ -760,7 +763,9 @@ pub fn restore_note(id: String) {
     let src = trash_dir().join(format!("{}.md", id));
     let dst = notes_dir().join(format!("{}.md", id));
     if src.exists() {
-        let _ = fs::rename(&src, &dst);
+        if let Err(e) = fs::rename(&src, &dst) {
+            eprintln!("[restore_note] 从回收站恢复失败 ({}): {}", id, e);
+        }
     }
 }
 
@@ -769,7 +774,9 @@ pub fn restore_note(id: String) {
 pub fn permanent_delete_note(id: String) {
     let path = trash_dir().join(format!("{}.md", id));
     if path.exists() {
-        let _ = fs::remove_file(&path);
+        if let Err(e) = fs::remove_file(&path) {
+            eprintln!("[permanent_delete_note] 永久删除失败 ({}): {}", id, e);
+        }
     }
 }
 
@@ -1019,28 +1026,99 @@ pub async fn delete_file(path: String) -> Result<(), String> {
 }
 
 /// 将文件移到废纸篓（而非永久删除）
+///
+/// Windows 没有 `~/.Trash`：rename 进一个不存在的目录必然失败，「删除笔记」
+/// 在 Windows 上整个是坏的。Windows 腿走系统 Shell 的 `SHFileOperationW`
+/// （FO_DELETE + FOF_ALLOWUNDO）—— 文件进回收站、可在资源管理器还原，
+/// 直接 FFI 声明，不为此引入新依赖。非 Windows 保持原 rename 语义。
 #[tauri::command]
 pub async fn move_to_trash(path: String) -> Result<(), String> {
     validate_path(&path)?;
-    let home = dirs::home_dir().ok_or("无法获取主目录")?;
-    let trash_dir = home.join(".Trash");
+    #[cfg(windows)]
+    {
+        move_to_recycle_bin(&path)
+    }
+    #[cfg(not(windows))]
+    {
+        let home = dirs::home_dir().ok_or("无法获取主目录")?;
+        let trash_dir = home.join(".Trash");
 
-    let file_name = std::path::Path::new(&path)
-        .file_name()
-        .ok_or("无法获取文件名")?
-        .to_string_lossy()
-        .to_string();
+        let file_name = std::path::Path::new(&path)
+            .file_name()
+            .ok_or("无法获取文件名")?
+            .to_string_lossy()
+            .to_string();
 
-    let mut trash_path = trash_dir.join(&file_name);
-    // 处理同名文件
-    let mut counter = 1;
-    while trash_path.exists() {
-        let new_name = format!("{} ({})", file_name, counter);
-        trash_path = trash_dir.join(new_name);
-        counter += 1;
+        let mut trash_path = trash_dir.join(&file_name);
+        // 处理同名文件
+        let mut counter = 1;
+        while trash_path.exists() {
+            let new_name = format!("{} ({})", file_name, counter);
+            trash_path = trash_dir.join(new_name);
+            counter += 1;
+        }
+
+        std::fs::rename(&path, &trash_path).map_err(|e| format!("移到废纸篓失败: {}", e))
+    }
+}
+
+/// Windows：经 Shell 把文件送进回收站。
+#[cfg(windows)]
+fn move_to_recycle_bin(path: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    // 与 winuser/shellapi 头文件逐字段对齐（指针在 x64 上都是 8 字节）
+    #[repr(C)]
+    struct ShFileOpStructW {
+        hwnd: isize,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: isize,
+        lpsz_progress_title: *const u16,
     }
 
-    std::fs::rename(&path, &trash_path).map_err(|e| format!("移到废纸篓失败: {}", e))
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    // pFrom 要求双 NUL 结尾（多文件时以单 NUL 分隔）
+    let mut from: Vec<u16> = std::path::Path::new(path)
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    from.push(0);
+    from.push(0);
+
+    let mut op = ShFileOpStructW {
+        hwnd: 0,
+        w_func: FO_DELETE,
+        p_from: from.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: 0,
+        lpsz_progress_title: std::ptr::null(),
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.f_any_operations_aborted == 0 {
+        Ok(())
+    } else {
+        Err(if op.f_any_operations_aborted != 0 {
+            "移到回收站的操作被中止".to_string()
+        } else {
+            format!("移到回收站失败（Shell 代码 {code}）")
+        })
+    }
 }
 
 /// 重命名文件或目录
@@ -1370,25 +1448,92 @@ fn read_all_notes_recursive(
     Ok(())
 }
 
-/// 查找反向链接：搜索所有 markdown 文件中引用了指定笔记标题的文件
+/// 查找反向链接：引用了指定笔记标题的文件。
+///
+/// 先查索引 notes 表的 links 列（保存路径逐篇 upsert、rebuild 全量刷新，
+/// watcher 事件也会补），把候选从「全库磁盘扫描」缩成「命中文件的小读」：
+/// 万篇库从秒~十秒级降为毫秒级查询加几次正文回读（回读只为取预览行）。
+/// 索引查不到任何候选（首次启动还没建过索引 / 刚清空）才退回整树扫描，
+/// 保住「没索引也能给出结果」的底线。
 #[tauri::command]
 pub async fn find_backlinks(
     dir: String,
     note_title: String,
     note_path: String,
+    index: tauri::State<'_, IndexStore>,
 ) -> Result<Vec<BacklinkEntry>, String> {
     validate_path(&dir)?;
     if !note_path.is_empty() {
         validate_path(&note_path)?;
     }
-    // 同 read_all_notes：整树扫描是重活，别占着主线程。
+    // State 是借引用，进不了 'static 的 blocking 闭包；IndexStore 是几个 Arc，
+    // clone 一次与 manage 的句柄同源。
+    let index = index.inner().clone();
+    // 同 read_all_notes：兜底的整树扫描是重活，别占着主线程。
     tauri::async_runtime::spawn_blocking(move || {
-        let mut results: Vec<BacklinkEntry> = Vec::new();
-        find_backlinks_recursive(&PathBuf::from(&dir), &note_title, &note_path, &mut results)?;
-        Ok(results)
+        find_backlinks_blocking(&dir, &note_title, &note_path, &index)
     })
     .await
     .map_err(|e| format!("反链搜索失败: {}", e))?
+}
+
+/// find_backlinks 的可测实现（命令层只是 State 壳）。
+pub(crate) fn find_backlinks_blocking(
+    dir: &str,
+    note_title: &str,
+    note_path: &str,
+    index: &IndexStore,
+) -> Result<Vec<BacklinkEntry>, String> {
+    let mut results: Vec<BacklinkEntry> = Vec::new();
+    let mut indexed = index.notes_linking_to(note_title)?;
+    if !indexed.is_empty() {
+        // 与磁盘扫描同一排序口径：按路径稳定输出
+        indexed.sort_by(|a, b| a.0.cmp(&b.0));
+        for (file_path, title) in indexed {
+            if file_path == note_path {
+                continue;
+            }
+            // 索引只管「谁链了我」；预览行要真正文，命中文件通常个位数
+            if let Ok(content) = fs::read_to_string(&file_path) {
+                if let Some(preview) = extract_backlink_preview(&content, note_title) {
+                    results.push(BacklinkEntry {
+                        file_path,
+                        title,
+                        preview,
+                    });
+                }
+            }
+        }
+        return Ok(results);
+    }
+    find_backlinks_recursive(&PathBuf::from(dir), note_title, note_path, &mut results)?;
+    Ok(results)
+}
+
+/// 在正文里找 `[[目标]]` 或 `[[目标#小节]]`，命中返回所在行（截 100 字做预览）。
+/// 索引路径与磁盘扫描路径共用这一份匹配判据，两条路给出的结果才不会分叉。
+fn extract_backlink_preview(content: &str, note_title: &str) -> Option<String> {
+    let pattern = format!("[[{}", note_title);
+    for line in content.lines() {
+        let Some(start) = line.find(&pattern) else {
+            continue;
+        };
+        let after = &line[start + 2..];
+        let Some(end) = after.find("]]") else {
+            continue;
+        };
+        let link_content = &after[..end];
+        // link_content 应该是 note_title 或 note_title#heading
+        if link_content == note_title || link_content.starts_with(&format!("{}#", note_title)) {
+            return Some(if line.chars().count() > 100 {
+                let truncated: String = line.chars().take(100).collect();
+                format!("{}...", truncated)
+            } else {
+                line.to_string()
+            });
+        }
+    }
+    None
 }
 
 /// 递归查找反向链接的内部实现
@@ -1423,42 +1568,13 @@ fn find_backlinks_recursive(
         }
 
         if let Ok(content) = fs::read_to_string(&path) {
-            let file_path = path.to_string_lossy().to_string();
             let title = extract_title(&content);
-
-            // 搜索 [[note_title]] 或 [[note_title#heading]] 格式
-            let pattern = format!("[[{}", note_title);
-            let mut found = false;
-
-            for line in content.lines() {
-                if line.contains(&pattern) {
-                    // 验证是完整的 [[...]] 链接
-                    if let Some(start) = line.find(&format!("[[{}", note_title)) {
-                        let after = &line[start + 2..];
-                        if let Some(end) = after.find("]]") {
-                            let link_content = &after[..end];
-                            // link_content 应该是 note_title 或 note_title#heading
-                            if (link_content == note_title
-                                || link_content.starts_with(&format!("{}#", note_title)))
-                                && !found
-                            {
-                                found = true;
-                                // 提取包含链接的行的前100个字符作为预览
-                                let preview = if line.chars().count() > 100 {
-                                    let truncated: String = line.chars().take(100).collect();
-                                    format!("{}...", truncated)
-                                } else {
-                                    line.to_string()
-                                };
-                                results.push(BacklinkEntry {
-                                    file_path: file_path.clone(),
-                                    title: title.clone(),
-                                    preview,
-                                });
-                            }
-                        }
-                    }
-                }
+            if let Some(preview) = extract_backlink_preview(&content, note_title) {
+                results.push(BacklinkEntry {
+                    file_path: path.to_string_lossy().to_string(),
+                    title,
+                    preview,
+                });
             }
         }
     }
@@ -1480,16 +1596,34 @@ pub async fn ai_chat(
 }
 
 /// AI 流式聊天：通过 SSE 推送 token，前端 listen('ai-stream://token') 增量显示。
+///
+/// 推送按 40ms 合批：有的供应商一个汉字一个 chunk，千字回答就是上千次
+/// emit——每次都是一条跨进程 IPC，前端跟着渲染上千帧。人眼对 40ms 内的
+/// 逐字到达毫无感知，合批后 IPC 事件数降一个数量级，流式观感不变。
 #[tauri::command]
 pub async fn ai_chat_stream(
     config: AiConfigPayload,
     messages: Vec<ChatMessage>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let buffer = std::sync::Mutex::new((String::new(), std::time::Instant::now()));
     let result = crate::ai::chat_stream(&config, &messages, |token| {
-        let _ = app.emit("ai-stream://token", token);
+        let Ok(mut guard) = buffer.lock() else {
+            return;
+        };
+        guard.0.push_str(token);
+        if guard.1.elapsed() >= std::time::Duration::from_millis(40) {
+            let _ = app.emit("ai-stream://token", std::mem::take(&mut guard.0));
+            guard.1 = std::time::Instant::now();
+        }
     })
     .await;
+
+    // 尾批必须吐干净，否则回答永远少最后半句
+    let tail = buffer.into_inner().map(|(s, _)| s).unwrap_or_default();
+    if !tail.is_empty() {
+        let _ = app.emit("ai-stream://token", tail);
+    }
 
     match result {
         Ok(full) => {
@@ -1779,6 +1913,7 @@ use crate::index::{IndexStatus, IndexStore, IndexedMatch};
 use crate::rag::{self, RagStatus};
 use crate::watcher::WatcherState;
 use parking_lot::Mutex;
+use std::sync::Arc;
 use tauri::{Emitter, State};
 
 // ==================== 问笔记（RAG，原 kb 仓的能力并入） ====================
@@ -1792,11 +1927,15 @@ use tauri::{Emitter, State};
 /// 每次提问都从 SQLite 读全部片段再建索引，1000 篇笔记要几百毫秒；
 /// 缓存键是片段表版本号（IndexStore::chunks_epoch），保存/删除/改名任何
 /// 一次都会让版本号跳变，缓存随之失效 —— 不存在「答了删掉的内容」的窗口。
-pub struct RagState(Mutex<Option<(u64, rag::Bm25Index)>>);
+///
+/// Arc 包一层是为了能 clone 进 spawn_blocking：语料重建（全表读 + 全量
+/// BM25）在几万片级是秒级 CPU，绝不能占着 tokio worker 干。
+#[derive(Clone)]
+pub struct RagState(Arc<Mutex<Option<(u64, rag::Bm25Index)>>>);
 
 impl RagState {
     pub fn new() -> Self {
-        Self(Mutex::new(None))
+        Self(Arc::new(Mutex::new(None)))
     }
 }
 
@@ -1865,8 +2004,22 @@ pub async fn ask_notes(
     let scoped = scope.as_deref() == Some("note");
     let only_path = if scoped { note_path.as_deref() } else { None };
 
-    // 1. 检索
-    let citations = search_rag(&index, &rag_state, &question, rag::DEFAULT_TOP_K, only_path)?;
+    // 1. 检索：语料重建是秒级 CPU，丢 blocking 池，tokio worker 不等它
+    let index_for_rag = index.inner().clone();
+    let rag_for_rag = rag_state.inner().clone();
+    let question_for_rag = question.clone();
+    let only_path_owned = only_path.map(|p| p.to_string());
+    let citations = tauri::async_runtime::spawn_blocking(move || {
+        search_rag(
+            &index_for_rag,
+            &rag_for_rag,
+            &question_for_rag,
+            rag::DEFAULT_TOP_K,
+            only_path_owned.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("检索任务失败: {}", e))??;
     let corpus_chunks = index.corpus_status().map(|(_, c)| c).unwrap_or(0);
 
     // 2. 证据先发给前端（哪怕最终要走向「没找到」的兜底话术）
@@ -1895,10 +2048,23 @@ pub async fn ask_notes(
         },
     ];
 
+    let buffer = std::sync::Mutex::new((String::new(), std::time::Instant::now()));
     let result = crate::ai::chat_stream(&config, &messages, |token| {
-        let _ = app.emit(ask_events::TOKEN, token);
+        // 与 ai_chat_stream 同一条 40ms 合批口径（ask 是流式回答的另一半入口）
+        let Ok(mut guard) = buffer.lock() else {
+            return;
+        };
+        guard.0.push_str(token);
+        if guard.1.elapsed() >= std::time::Duration::from_millis(40) {
+            let _ = app.emit(ask_events::TOKEN, std::mem::take(&mut guard.0));
+            guard.1 = std::time::Instant::now();
+        }
     })
     .await;
+    let tail = buffer.into_inner().map(|(s, _)| s).unwrap_or_default();
+    if !tail.is_empty() {
+        let _ = app.emit(ask_events::TOKEN, tail);
+    }
 
     match result {
         Ok(answer) => {
@@ -1954,62 +2120,40 @@ pub async fn search_notes(
     index.search(&query, limit.unwrap_or(50))
 }
 
+/// 批量写入项：IndexStore::upsert_many 的入参行（path, title, content, mtime, size, tags, links）。
+type UpsertItem = (String, String, String, i64, i64, String, String);
+
 /// 全量重建索引：扫描 dir 下所有 markdown 笔记，按 mtime 与现有条目对比，仅 upsert 变化项。
 /// 返回最终状态。
+///
+/// 扫描、读盘、extract、写索引全是重活，整个函数体丢进 spawn_blocking
+/// （此前是 async fn 里跑同步 IO ⇒ 主线程被 rebuild 卡死）。写入走
+/// [`IndexStore::upsert_many`] 合批事务 + WAL：逐篇开事务时万篇重建
+/// 是万次日志 fsync 的分钟级，合批后是秒级。
 #[tauri::command]
 pub async fn rebuild_index(
     dir: String,
-    index: State<'_, IndexStore>,
+    index: tauri::State<'_, IndexStore>,
 ) -> Result<IndexStatus, String> {
     validate_path(&dir)?;
+    let dir_path = PathBuf::from(&dir);
+    let index = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 1. 取出已有索引
+        let existing = index.list_paths()?;
+        let existing_map: std::collections::HashMap<String, i64> = existing.into_iter().collect();
 
-    // 1. 取出已有索引
-    let existing = index.list_paths()?;
-    let existing_map: std::collections::HashMap<String, i64> = existing.into_iter().collect();
+        // 2. 扫描目录
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut to_upsert: Vec<String> = Vec::new();
+        let mut to_delete: Vec<String> = Vec::new();
 
-    // 2. 扫描目录
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut to_upsert: Vec<String> = Vec::new();
-    let mut to_delete: Vec<String> = Vec::new();
-
-    scan_md_recursive(&PathBuf::from(&dir), &mut seen)?;
-    for path in &seen {
-        let meta = match fs::metadata(path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        let mtime = meta
-            .modified()
-            .map(|t| {
-                t.duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
-        match existing_map.get(path) {
-            Some(&old_mtime) if old_mtime == mtime => {
-                // 未变化，跳过
-            }
-            _ => to_upsert.push(path.clone()),
-        }
-    }
-    for path in existing_map.keys() {
-        if !seen.contains(path) {
-            to_delete.push(path.clone());
-        }
-    }
-
-    // 3. 应用变更
-    for path in &to_delete {
-        let _ = index.delete_note(path);
-    }
-    for path in &to_upsert {
-        let result: Result<(), String> = (|| {
-            let content = fs::read_to_string(path).map_err(|e| format!("读取失败: {}", e))?;
-            let title = extract_title(&content);
-            let tags = extract_tags(&content).join(",");
-            let links = extract_links(&content).join(",");
-            let meta = fs::metadata(path).map_err(|e| format!("元信息失败: {}", e))?;
+        scan_md_recursive(&dir_path, &mut seen)?;
+        for path in &seen {
+            let meta = match fs::metadata(path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
             let mtime = meta
                 .modified()
                 .map(|t| {
@@ -2018,15 +2162,71 @@ pub async fn rebuild_index(
                         .unwrap_or(0)
                 })
                 .unwrap_or(0);
-            let size = meta.len() as i64;
-            index.upsert_note(path, &title, &content, mtime, size, &tags, &links)
-        })();
-        if let Err(e) = result {
-            eprintln!("[rebuild_index] upsert 失败 ({}): {}", path, e);
+            match existing_map.get(path) {
+                Some(&old_mtime) if old_mtime == mtime => {
+                    // 未变化，跳过
+                }
+                _ => to_upsert.push(path.clone()),
+            }
         }
-    }
+        for path in existing_map.keys() {
+            if !seen.contains(path) {
+                to_delete.push(path.clone());
+            }
+        }
 
-    Ok(index.status())
+        // 3. 应用变更
+        for path in &to_delete {
+            let _ = index.delete_note(path);
+        }
+
+        // 4. 批量读入变化项再一次性写入。
+        // 超大文件跳过，与 read_all_notes 同一判据同一条注释：7MB 的拆解稿
+        // 读入 + extract 是秒级单点，还把 FTS 存储顶成 2 倍体积；
+        // 判据必须在读之前看 metadata。
+        let mut batch: Vec<UpsertItem> = Vec::with_capacity(to_upsert.len());
+        for path in &to_upsert {
+            let meta = match fs::metadata(path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.len() > MAX_INDEXED_FILE_BYTES {
+                eprintln!(
+                    "[rebuild_index] 超大文件跳过索引 ({}): {} 字节",
+                    path,
+                    meta.len()
+                );
+                continue;
+            }
+            let result: Result<UpsertItem, String> = (|| {
+                let content = fs::read_to_string(path).map_err(|e| format!("读取失败: {}", e))?;
+                let title = extract_title(&content);
+                let tags = extract_tags(&content).join(",");
+                let links = extract_links(&content).join(",");
+                let mtime = meta
+                    .modified()
+                    .map(|t| {
+                        t.duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0)
+                    })
+                    .unwrap_or(0);
+                let size = meta.len() as i64;
+                Ok((path.clone(), title, content, mtime, size, tags, links))
+            })();
+            match result {
+                Ok(item) => batch.push(item),
+                Err(e) => eprintln!("[rebuild_index] 读取失败 ({}): {}", path, e),
+            }
+        }
+        if let Err(e) = index.upsert_many(batch) {
+            eprintln!("[rebuild_index] 批量写入失败: {}", e);
+        }
+
+        Ok(index.status())
+    })
+    .await
+    .map_err(|e| format!("索引重建任务失败: {}", e))?
 }
 
 /// 递归扫描返回所有 markdown 文件路径

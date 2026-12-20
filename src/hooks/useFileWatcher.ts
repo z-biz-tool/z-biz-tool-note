@@ -23,12 +23,15 @@ interface UseFileWatcherOptions {
  *
  * 行为：
  *   0. 非 Tauri 环境（浏览器演示区）直接跳过，不发 invoke/listen
- *   1. dir 变化时 → 先 stop_watch 再 start_watch（新目录，旧监听自动 drop）
- *   2. 接收 Rust emit 的 zennote://file-* 事件并分发到对应回调
- *   3. 组件卸载时自动 stop_watch
+ *   1. dir 变化时 → start_watch（新目录，旧监听自动 drop）
+ *   2. 接收 Rust emit 的 zennote://files-changed 批量事件：
+ *      Rust 每 500ms 至多发一条 { changed, created, removed }，把同周期
+ *      积压的全部路径合成一条（git checkout 千文件 ≈ 一条 IPC，而不是
+ *      千条逐个把前端打成索引风暴）
+ *   3. 组件卸载时自动解除订阅
  *
  * 性能特性：
- *   - Rust 端做 500ms debounce，前端无需额外节流
+ *   - Rust 端做 500ms debounce + 批量合并，前端无需额外节流
  *   - 仅 .md 等已知扩展名的事件会被推送（Rust 已过滤）
  */
 export function useFileWatcher(opts: UseFileWatcherOptions): void {
@@ -44,34 +47,28 @@ export function useFileWatcher(opts: UseFileWatcherOptions): void {
     // 之前每开一次目录就在控制台留一坨 setup 失败的堆栈
     if (!enabled || !dir || !electronAPI.isTauri) return;
 
-    // 取消令牌：dir 变化时让上一轮 setup 提前结束
     let cancelled = false;
-    let unlistenChanged: UnlistenFn | null = null;
-    let unlistenRemoved: UnlistenFn | null = null;
-    let unlistenCreated: UnlistenFn | null = null;
+    let unlisten: UnlistenFn | null = null;
 
     const setup = async () => {
       try {
-        // 1. 注册事件监听（串行 await，避免监听器竞态）
-        const u1 = await listen<{ path: string }>('zennote://file-changed', e => {
-          callbacksRef.current.onChanged?.(e.payload.path);
+        const u = await listen<{
+          changed: string[];
+          created: string[];
+          removed: string[];
+        }>('zennote://files-changed', e => {
+          const { changed, created, removed } = e.payload;
+          for (const path of removed) callbacksRef.current.onRemoved?.(path);
+          for (const path of created) callbacksRef.current.onCreated?.(path);
+          for (const path of changed) callbacksRef.current.onChanged?.(path);
         });
-        if (cancelled) { u1(); return; }
-        unlistenChanged = u1;
+        if (cancelled) {
+          u();
+          return;
+        }
+        unlisten = u;
 
-        const u2 = await listen<{ path: string }>('zennote://file-removed', e => {
-          callbacksRef.current.onRemoved?.(e.payload.path);
-        });
-        if (cancelled) { u1(); u2(); return; }
-        unlistenRemoved = u2;
-
-        const u3 = await listen<{ path: string }>('zennote://file-created', e => {
-          callbacksRef.current.onCreated?.(e.payload.path);
-        });
-        if (cancelled) { u1(); u2(); u3(); return; }
-        unlistenCreated = u3;
-
-        // 2. 启动 Rust 端 watcher（替代旧 watcher）
+        // 启动 Rust 端 watcher（替代旧 watcher）
         try {
           await invoke('start_watch', { dir });
         } catch (e) {
@@ -86,9 +83,7 @@ export function useFileWatcher(opts: UseFileWatcherOptions): void {
 
     return () => {
       cancelled = true;
-      unlistenChanged?.();
-      unlistenRemoved?.();
-      unlistenCreated?.();
+      unlisten?.();
       // 不在卸载时强制 stop_watch（其他组件可能依赖），
       // 让 start_watch 的新调用自然覆盖
     };

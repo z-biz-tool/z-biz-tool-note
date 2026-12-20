@@ -489,7 +489,7 @@ fn ensure_dir_blocks_sensitive() {
 /// （list_dir_single 收 markdown）、点得开、改得动，却搜不到、进不了图谱和反链。
 #[tokio::test]
 async fn markdown_notes_cover_both_extensions() {
-    use crate::commands::{find_backlinks, is_markdown_path, read_all_notes, search_in_files};
+    use crate::commands::{is_markdown_path, read_all_notes, search_in_files};
     use std::path::Path;
 
     // 1. 纯函数口径：两种扩展名 + 大小写混排都算，其它一律不算
@@ -554,10 +554,12 @@ async fn markdown_notes_cover_both_extensions() {
         .iter()
         .any(|p| p.ends_with(".txt") || p.ends_with(".png")));
 
-    // 3. 反链：引用方是 .markdown 也要算进来
+    // 3. 反链：引用方是 .markdown 也要算进来。
+    // 索引为空（冷启动没建过索引）时必须退回磁盘扫描 —— 这正是本测走的路径。
     atomic_write_str(&dir.join("source.markdown"), "# Source\n\n[[Target]]\n").unwrap();
-    let backlinks = find_backlinks(dir_str, "Target".into(), String::new())
-        .await
+    let index_store = crate::index::IndexStore::open_in(&dir).unwrap();
+    assert!(index_store.notes_linking_to("Target").unwrap().is_empty());
+    let backlinks = crate::commands::find_backlinks_blocking(&dir_str, "Target", "", &index_store)
         .expect("find_backlinks");
     assert!(
         backlinks
@@ -565,6 +567,31 @@ async fn markdown_notes_cover_both_extensions() {
             .any(|b| b.file_path.ends_with("source.markdown")),
         "反链漏掉 .markdown 引用方：{:?}",
         backlinks.iter().map(|b| &b.file_path).collect::<Vec<_>>()
+    );
+
+    // 3b. 索引路径：把 source 灌进索引后，反链要经 links 列查出来，
+    // 且与磁盘扫描给出同一份结果。
+    let content = fs::read_to_string(dir.join("source.markdown")).unwrap();
+    index_store
+        .upsert_note(
+            &dir.join("source.markdown").to_string_lossy(),
+            "Source",
+            &content,
+            1,
+            content.len() as i64,
+            "",
+            "Target",
+        )
+        .unwrap();
+    assert_eq!(index_store.notes_linking_to("Target").unwrap().len(), 1);
+    let via_index = crate::commands::find_backlinks_blocking(&dir_str, "Target", "", &index_store)
+        .expect("find_backlinks via index");
+    assert!(
+        via_index
+            .iter()
+            .any(|b| b.file_path.ends_with("source.markdown")),
+        "索引路径反链漏掉 .markdown 引用方：{:?}",
+        via_index.iter().map(|b| &b.file_path).collect::<Vec<_>>()
     );
 
     let _ = fs::remove_dir_all(&dir);

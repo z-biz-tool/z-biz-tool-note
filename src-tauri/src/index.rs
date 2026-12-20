@@ -47,6 +47,10 @@ pub struct IndexStatus {
 }
 
 /// 索引数据库句柄（线程安全）
+///
+/// Clone 只是复制几个 Arc/PathBuf，指向同一个连接 —— 用于把句柄
+/// 挪进 spawn_blocking 闭包（find_backlinks_blocking 的可测入口）。
+#[derive(Clone)]
 pub struct IndexStore {
     conn: Arc<Mutex<Connection>>,
     index_path: PathBuf,
@@ -96,6 +100,13 @@ impl IndexStore {
         } else {
             Connection::open(&index_path).map_err(|e| format!("创建索引失败: {}", e))?
         };
+
+        // WAL + synchronous=NORMAL：提交不再每事务 fsync 两遍日志。
+        // 默认 journal 模式下逐文件事务的全量重建是万次 fsync ≈ 分钟级，
+        // WAL 后提交只追加日志，秒级完成；单篇保存也顺带受益。
+        // index.db 固定落在本地盘（~/.z-note），不存在 WAL 不可用的网络盘场景。
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
 
         // 1. 建/迁移 schema_meta 表
         conn.execute_batch(
@@ -199,57 +210,66 @@ impl IndexStore {
             .unchecked_transaction()
             .map_err(|e| format!("事务开启失败: {}", e))?;
 
-        tx.execute(
-            "INSERT INTO notes(path, title, mtime, size, tags, links)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-                title=excluded.title,
-                mtime=excluded.mtime,
-                size=excluded.size,
-                tags=excluded.tags,
-                links=excluded.links",
-            params![path, title, mtime, size, tags, links],
-        )
-        .map_err(|e| format!("upsert notes 失败: {}", e))?;
-
-        // 内联存储的 FTS5：先 DELETE 后 INSERT（标准模式）
-        // 内容先 HTML 转义：避免用户笔记里的 <script> 等通过 snippet 注入到前端
-        // （前端用 dangerouslySetInnerHTML 渲染 snippet 以支持 <mark> 高亮）
-        let safe_content = html_escape(content);
-        let safe_tokens = html_escape(&cjk_split(content));
-        tx.execute(
-            "DELETE FROM notes_fts WHERE rowid = (SELECT rowid FROM notes WHERE path = ?1)",
-            params![path],
-        )
-        .map_err(|e| format!("删除旧 FTS 条目失败: {}", e))?;
-        tx.execute(
-            "INSERT INTO notes_fts(rowid, title, content, tokens)
-             VALUES((SELECT rowid FROM notes WHERE path = ?1), ?2, ?3, ?4)",
-            params![path, title, safe_content, safe_tokens],
-        )
-        .map_err(|e| format!("插入 FTS 条目失败: {}", e))?;
-
-        // 片段与正文同事务重建：两处不同步的话，「问笔记」会引用一段
-        // 用户早就删掉的文字，还理直气壮地标出来源。
-        tx.execute("DELETE FROM note_chunks WHERE path = ?1", params![path])
-            .map_err(|e| format!("清理旧片段失败: {}", e))?;
-        let chunks = chunk_markdown(path, title, content, DEFAULT_MAX_CHARS);
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO note_chunks(path, idx, heading, anchor, text)
-                     VALUES(?1, ?2, ?3, ?4, ?5)",
-                )
-                .map_err(|e| format!("片段写入语句准备失败: {}", e))?;
-            for c in &chunks {
-                stmt.execute(params![c.path, c.idx as i64, c.heading, c.anchor, c.text])
-                    .map_err(|e| format!("写入片段失败: {}", e))?;
-            }
-        }
+        upsert_note_in_tx(&tx, path, title, content, mtime, size, tags, links)?;
 
         tx.commit().map_err(|e| format!("提交事务失败: {}", e))?;
         self.bump_chunks_epoch();
         Ok(())
+    }
+
+    /// 批量 upsert：整批（每 200 条一段）共用一个事务。
+    ///
+    /// rebuild_index 全量重建走这里 —— 逐篇开事务时，每篇一次日志 fsync，
+    /// 万篇重建是分钟级；合批后 fsync 次数除以批大小，配合 WAL 是秒级。
+    #[allow(clippy::type_complexity)]
+    pub fn upsert_many(
+        &self,
+        items: Vec<(String, String, String, i64, i64, String, String)>,
+    ) -> Result<(), String> {
+        const BATCH: usize = 200;
+        for chunk in items.chunks(BATCH) {
+            let conn = self.conn.lock();
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| format!("事务开启失败: {}", e))?;
+            for (path, title, content, mtime, size, tags, links) in chunk {
+                upsert_note_in_tx(&tx, path, title, content, *mtime, *size, tags, links)?;
+            }
+            tx.commit().map_err(|e| format!("提交事务失败: {}", e))?;
+            drop(conn);
+            self.bump_chunks_epoch();
+        }
+        Ok(())
+    }
+
+    /// links 列里包含指定 wiki 目标的笔记（反链查询的候选集）。
+    ///
+    /// links 与写入侧同一口径：`extract_links(...).join(",")`，按逗号精确
+    /// 切分匹配（标题里带逗号的链接在此约定下本来就不可寻址，与前端
+    /// 解析同一限制）。全表读出后在内存过滤 —— 万篇库毫秒级。
+    /// 空表（还没建过索引）返回空 Vec，调用方据此退回磁盘扫描。
+    pub fn notes_linking_to(&self, target: &str) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare("SELECT path, title, links FROM notes WHERE links != ''")
+            .map_err(|e| format!("反链查询语句准备失败: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| format!("反链查询失败: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (path, title, links) = row.map_err(|e| format!("读取反链行失败: {}", e))?;
+            if links.split(',').any(|l| l == target) {
+                out.push((path, title));
+            }
+        }
+        Ok(out)
     }
 
     /// 删除单条
@@ -490,6 +510,70 @@ where
         .map_err(|e| format!("事务开启失败: {}", e))?;
     f(&tx).map_err(|e| format!("事务执行失败: {}", e))?;
     tx.commit().map_err(|e| format!("提交失败: {}", e))?;
+    Ok(())
+}
+
+/// 单条笔记写入的完整语句序列（notes + notes_fts + note_chunks）。
+/// upsert_note（单篇保存）与 upsert_many（全量重建）共用，
+/// 保证两条入口走的是同一套 SQL —— 曾经两处各写一份，改一处漏一处。
+#[allow(clippy::too_many_arguments)]
+fn upsert_note_in_tx(
+    tx: &Connection,
+    path: &str,
+    title: &str,
+    content: &str,
+    mtime: i64,
+    size: i64,
+    tags: &str,
+    links: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO notes(path, title, mtime, size, tags, links)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(path) DO UPDATE SET
+            title=excluded.title,
+            mtime=excluded.mtime,
+            size=excluded.size,
+            tags=excluded.tags,
+            links=excluded.links",
+        params![path, title, mtime, size, tags, links],
+    )
+    .map_err(|e| format!("upsert notes 失败: {}", e))?;
+
+    // 内联存储的 FTS5：先 DELETE 后 INSERT（标准模式）
+    // 内容先 HTML 转义：避免用户笔记里的 <script> 等通过 snippet 注入到前端
+    // （前端用 dangerouslySetInnerHTML 渲染 snippet 以支持 <mark> 高亮）
+    let safe_content = html_escape(content);
+    let safe_tokens = html_escape(&cjk_split(content));
+    tx.execute(
+        "DELETE FROM notes_fts WHERE rowid = (SELECT rowid FROM notes WHERE path = ?1)",
+        params![path],
+    )
+    .map_err(|e| format!("删除旧 FTS 条目失败: {}", e))?;
+    tx.execute(
+        "INSERT INTO notes_fts(rowid, title, content, tokens)
+         VALUES((SELECT rowid FROM notes WHERE path = ?1), ?2, ?3, ?4)",
+        params![path, title, safe_content, safe_tokens],
+    )
+    .map_err(|e| format!("插入 FTS 条目失败: {}", e))?;
+
+    // 片段与正文同事务重建：两处不同步的话，「问笔记」会引用一段
+    // 用户早就删掉的文字，还理直气壮地标出来源。
+    tx.execute("DELETE FROM note_chunks WHERE path = ?1", params![path])
+        .map_err(|e| format!("清理旧片段失败: {}", e))?;
+    let chunks = chunk_markdown(path, title, content, DEFAULT_MAX_CHARS);
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO note_chunks(path, idx, heading, anchor, text)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(|e| format!("片段写入语句准备失败: {}", e))?;
+        for c in &chunks {
+            stmt.execute(params![c.path, c.idx as i64, c.heading, c.anchor, c.text])
+                .map_err(|e| format!("写入片段失败: {}", e))?;
+        }
+    }
     Ok(())
 }
 
@@ -836,6 +920,84 @@ mod tests {
             .unwrap();
         store.rebuild(Path::new("/tmp")).unwrap();
         assert!(store.load_chunks().unwrap().is_empty());
+        assert!(store.chunks_epoch() > 0);
+    }
+
+    #[test]
+    fn notes_linking_to_returns_only_exact_matches() {
+        let store = temp_store("backlink");
+        store
+            .upsert_note(
+                "/a.md",
+                "甲",
+                "# 甲\n\n详见 [[部署]]。\n",
+                1,
+                10,
+                "",
+                "部署",
+            )
+            .unwrap();
+        store
+            .upsert_note("/b.md", "乙", "# 乙\n\n没链接。\n", 2, 10, "", "")
+            .unwrap();
+        store
+            .upsert_note(
+                "/c.md",
+                "丙",
+                "# 丙\n\n[[部署#回滚]] 也算。\n",
+                3,
+                10,
+                "",
+                "部署",
+            )
+            .unwrap();
+        store
+            .upsert_note(
+                "/d.md",
+                "丁",
+                "# 丁\n\n[[部署手册]] 不算。\n",
+                4,
+                10,
+                "",
+                "部署手册",
+            )
+            .unwrap();
+
+        let mut hits = store.notes_linking_to("部署").unwrap();
+        hits.sort();
+        let paths: Vec<_> = hits.into_iter().map(|(p, _)| p).collect();
+        assert_eq!(paths, ["/a.md", "/c.md"], "精确匹配，[[部署手册]] 不算反链");
+        assert!(store.notes_linking_to("不存在").unwrap().is_empty());
+    }
+
+    #[test]
+    fn upsert_many_writes_everything_and_keeps_search_working() {
+        let store = temp_store("many");
+        let items = vec![
+            (
+                "/a.md".into(),
+                "甲".into(),
+                "# 甲\n\nalpha 独有词\n".into(),
+                1,
+                5,
+                "".into(),
+                "".into(),
+            ),
+            (
+                "/b.md".into(),
+                "乙".into(),
+                "# 乙\n\nbeta 独有词\n".into(),
+                2,
+                5,
+                "".into(),
+                "".into(),
+            ),
+        ];
+        store.upsert_many(items).unwrap();
+        assert_eq!(store.corpus_status().unwrap(), (2, 2));
+        // FTS 与片段表都要可查，不能因为合批丢了任何一半
+        assert_eq!(store.search("alpha", 10).unwrap().len(), 1);
+        assert_eq!(store.load_chunks().unwrap().len(), 2);
         assert!(store.chunks_epoch() > 0);
     }
 }
