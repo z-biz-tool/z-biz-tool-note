@@ -149,6 +149,7 @@ interface Translations {
     enexImporting: string;
     enexReport: string;
     enexFailedTail: string;
+    enexCorruptTail: string;
     enexPickTitle: string;
   };
   meta: {
@@ -296,6 +297,7 @@ const translations: Record<Language, Translations> = {
       enexImporting: 'Importing…',
       enexReport: 'Imported {a}/{b} notes · images {c} · attachments skipped {d} · encrypted blocks {e}',
       enexFailedTail: '; failed: {list}',
+      enexCorruptTail: ' · corrupted attachments {n}',
       enexPickTitle: 'Choose an .enex export',
       close: 'Close settings',
       aiHint: 'Works with any OpenAI-compatible endpoint: OpenAI, DeepSeek, Zhipu, Kimi, Ollama (',
@@ -492,6 +494,7 @@ const translations: Record<Language, Translations> = {
       enexImporting: '导入中…',
       enexReport: '已导入 {a}/{b} 篇 · 图片 {c} 张 · 附件未迁移 {d} 个 · 加密块 {e} 个',
       enexFailedTail: '；失败：{list}',
+      enexCorruptTail: ' · 损坏附件 {n} 个',
       enexPickTitle: '选择 .enex 导出文件',
       close: '关闭设置',
       aiHint: '支持任意 OpenAI 兼容接口：OpenAI、DeepSeek、智谱、Kimi、Ollama（',

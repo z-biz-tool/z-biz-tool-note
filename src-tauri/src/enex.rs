@@ -25,7 +25,7 @@ use md5::{Digest, Md5};
 use roxmltree::Node;
 use serde::Serialize;
 
-use crate::atomic_write::atomic_write_str;
+use crate::atomic_write::{atomic_write, atomic_write_str};
 use crate::commands::{notes_dir, validate_path};
 
 /// 导入结果：前端 toast 直接吃这个结构
@@ -36,6 +36,9 @@ pub struct EnexImportReport {
     pub images: usize,
     pub skipped_attachments: usize,
     pub encrypted: usize,
+    /// 附件数据损坏（base64 解不开）的个数。损坏附件照常占位提示，但用户
+    /// 得知道「有一张图没迁出来」——此前这类失败是静默 continue，凭空丢图。
+    pub corrupt_attachments: usize,
     pub failed: Vec<String>,
 }
 
@@ -85,18 +88,24 @@ pub fn import_enex_into(xml: &str, dir: &Path) -> Result<EnexImportReport, Strin
     }
 
     let images_root = dir.join("images").join("enex");
+    // base64 去空白的复用缓冲：整个导入一份，几百个附件不再各配临时串
+    let mut b64_scratch = String::new();
     let mut report = EnexImportReport {
         total: 0,
         imported: 0,
         images: 0,
         skipped_attachments: 0,
         encrypted: 0,
+        corrupt_attachments: 0,
         failed: Vec::new(),
     };
 
-    for note in root.children().filter(|n| n.is_element() && n.tag_name().name() == "note") {
+    for note in root
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "note")
+    {
         report.total += 1;
-        match import_one_note(&note, dir, &images_root, &mut report) {
+        match import_one_note(&note, dir, &images_root, &mut report, &mut b64_scratch) {
             Ok(()) => report.imported += 1,
             Err(reason) => {
                 let title = note
@@ -138,6 +147,7 @@ fn import_one_note(
     dir: &Path,
     images_root: &Path,
     report: &mut EnexImportReport,
+    b64_scratch: &mut String,
 ) -> Result<(), String> {
     let title = note
         .children()
@@ -159,7 +169,7 @@ fn import_one_note(
         .and_then(|n| n.text())
         .ok_or("缺少 content")?;
 
-    let resources = parse_resources(note.children());
+    let resources = parse_resources(note.children(), report, b64_scratch);
 
     // 图片落盘：images/enex/{noteId}/{n}-{安全文件名}
     let uuid = uuid::Uuid::new_v4();
@@ -178,16 +188,17 @@ fn import_one_note(
                 format!("{}-{}", index + 1, cleaned)
             };
             let dest = note_images.join(&filename);
-            fs::write(&dest, &resource.data)
+            // 与全仓写入点同一门禁：temp + rename 原子落盘，不允许裸 fs::write
+            atomic_write(&dest, &resource.data)
                 .map_err(|e| format!("图片 {} 写入失败: {}", filename, e))?;
             res_map.insert(
                 resource.hash.clone(),
                 format!("images/enex/{}/{}", note_id, filename),
             );
             report.images += 1;
-        } else {
-            report.skipped_attachments += 1;
         }
+        // 非图片附件的「未迁移」计数在 render_media（正文里真正出现 en-media
+        // 占位的地方）做：resource 列表与正文引用不是一一对应，两边都数会翻倍。
     }
 
     let body = enml_to_markdown(content_xml, &res_map, report)?;
@@ -216,7 +227,11 @@ fn mime_ext(mime: &str) -> String {
     .to_string()
 }
 
-fn parse_resources(children: roxmltree::Children) -> Vec<RawResource> {
+fn parse_resources(
+    children: roxmltree::Children<'_, '_>,
+    report: &mut EnexImportReport,
+    b64_scratch: &mut String,
+) -> Vec<RawResource> {
     let mut out = Vec::new();
     for resource in children.filter(|n| n.is_element() && n.tag_name().name() == "resource") {
         let Some(data_text) = resource
@@ -226,9 +241,13 @@ fn parse_resources(children: roxmltree::Children) -> Vec<RawResource> {
         else {
             continue;
         };
-        // base64 实际内容里允许换行：先把空白全去掉再解
-        let compact: String = data_text.chars().filter(|c| !c.is_whitespace()).collect();
-        let Ok(data) = base64::engine::general_purpose::STANDARD.decode(&compact) else {
+        // base64 实际内容里允许换行：剥掉空白再解。缓冲跨附件复用
+        // （几百个附件不再各分配一份临时串），解码引擎不容空白（0.22 口径）。
+        b64_scratch.clear();
+        b64_scratch.extend(data_text.chars().filter(|c| !c.is_whitespace()));
+        // 解不开的附件计入 corrupt_attachments —— 静默丢图是数据事故，不是容错
+        let Ok(data) = base64::engine::general_purpose::STANDARD.decode(&*b64_scratch) else {
+            report.corrupt_attachments += 1;
             continue;
         };
         let mut hasher = Md5::new();
@@ -244,9 +263,10 @@ fn parse_resources(children: roxmltree::Children) -> Vec<RawResource> {
             .children()
             .find(|n| n.is_element() && n.tag_name().name() == "attributes")
             .and_then(|attrs| {
-                attrs
-                    .children()
-                    .find(|n| n.is_element() && (n.tag_name().name() == "fileName" || n.tag_name().name() == "file-name"))
+                attrs.children().find(|n| {
+                    n.is_element()
+                        && (n.tag_name().name() == "fileName" || n.tag_name().name() == "file-name")
+                })
             })
             .and_then(|n| n.text())
             .unwrap_or("")
@@ -280,7 +300,20 @@ fn enml_to_markdown(
 /// Evernote 导出的正文就是 div 套 div/h1/ul 的常见形态。
 fn has_block_children(node: &Node) -> bool {
     const BLOCK: &[&str] = &[
-        "div", "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "pre", "blockquote", "hr",
+        "div",
+        "p",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "table",
+        "pre",
+        "blockquote",
+        "hr",
     ];
     node.children()
         .any(|child| child.is_element() && BLOCK.contains(&child.tag_name().name()))
@@ -329,7 +362,14 @@ fn render_blocks(
                 out.push_str(&format!("{} {}\n\n", "#".repeat(level), line.trim()));
             }
             "ul" | "ol" => {
-                render_list(child, res_map, report, out, depth, child.tag_name().name() == "ol");
+                render_list(
+                    child,
+                    res_map,
+                    report,
+                    out,
+                    depth,
+                    child.tag_name().name() == "ol",
+                );
                 if depth == 0 {
                     out.push('\n');
                 }
@@ -347,10 +387,7 @@ fn render_blocks(
             "blockquote" => {
                 let mut inner = String::new();
                 render_blocks(child, res_map, report, &mut inner, depth + 1);
-                let quoted: String = inner
-                    .lines()
-                    .map(|line| format!("> {}\n", line))
-                    .collect();
+                let quoted: String = inner.lines().map(|line| format!("> {}\n", line)).collect();
                 out.push_str(&quoted);
                 out.push('\n');
             }
@@ -393,7 +430,10 @@ fn render_list(
 ) {
     let indent = "    ".repeat(depth);
     let mut index = 0usize;
-    for item in list.children().filter(|n| n.is_element() && n.tag_name().name() == "li") {
+    for item in list
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "li")
+    {
         index += 1;
         let bullet = if ordered {
             format!("{}. ", index)
@@ -443,7 +483,9 @@ fn render_table(
     {
         let cells: Vec<String> = tr
             .children()
-            .filter(|n| n.is_element() && (n.tag_name().name() == "td" || n.tag_name().name() == "th"))
+            .filter(|n| {
+                n.is_element() && (n.tag_name().name() == "td" || n.tag_name().name() == "th")
+            })
             .map(|td| {
                 render_inline(&td, res_map, report)
                     .trim()
@@ -490,7 +532,13 @@ fn render_media(
 /// ENML 源码里的换行缩进不是内容；统一压成单空格
 fn collapse_ws(text: &str) -> String {
     text.chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .map(|c| {
+            if c == '\n' || c == '\r' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -691,7 +739,11 @@ mod tests {
         let small = fs::read_to_string(md_paths.pop().unwrap()).unwrap();
 
         // frontmatter 标签（空格 tag 换连字符）
-        assert!(big.starts_with("---\ntags: [工作, 项目-X]\n---\n\n# 会议纪要\n"), "{}", big);
+        assert!(
+            big.starts_with("---\ntags: [工作, 项目-X]\n---\n\n# 会议纪要\n"),
+            "{}",
+            big
+        );
         // 任务清单 / 强调 / 行内代码 / 删除线
         assert!(big.contains("[x] 立项"), "{}", big);
         assert!(big.contains("[ ] 排期"), "{}", big);
@@ -743,11 +795,7 @@ mod tests {
         let dir = tempdir("bad");
         let err = import_enex_into("<rss><item/></rss>", &dir).unwrap_err();
         assert!(err.contains("不是 Evernote"), "{}", err);
-        let err = import_enex_into(
-            "<en-export><resource/></en-export>",
-            &dir,
-        )
-        .unwrap_err();
+        let err = import_enex_into("<en-export><resource/></en-export>", &dir).unwrap_err();
         assert!(err.contains("没有找到任何笔记"), "{}", err);
     }
 
@@ -761,21 +809,40 @@ mod tests {
         // 两种结果都算"不崩"：解析失败计 failed；侥幸可解析则 imported
         match report {
             Ok(report) => {
-                assert!(report.imported + report.failed.len() as usize == 1);
+                assert!(report.imported + report.failed.len() == 1);
             }
             Err(msg) => assert!(msg.contains("解析失败"), "{}", msg),
         }
     }
 
     #[test]
+    fn corrupt_attachment_is_counted_not_silent() {
+        let dir = tempdir("corrupt");
+        let xml = r#"<en-export><note><title>坏附件</title>
+            <content><![CDATA[<en-note><en-media type="image/png" hash="ffffffff"/></en-note>]]></content>
+            <resource><data encoding="base64">不!!是@@base64~~</data><mime>image/png</mime></resource>
+            </note></en-export>"#;
+        let report = import_enex_into(xml, &dir).unwrap();
+        assert_eq!(report.corrupt_attachments, 1, "解不开的附件必须进报告");
+        assert_eq!(report.images, 0);
+        assert_eq!(report.imported, 1, "单个附件损坏不该拖垮整篇笔记");
+        let md: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        let text = fs::read_to_string(&md[0]).unwrap();
+        assert!(text.contains("找不到对应附件"), "{}", text);
+    }
+
+    #[test]
     fn media_without_matching_resource_gets_placeholder() {
         let dir = tempdir("missing");
-        let xml = format!(
-            r#"<en-export><note><title>缺图</title>
+        let xml = r#"<en-export><note><title>缺图</title>
             <content><![CDATA[<en-note><en-media type="image/png" hash="ffffffff"/></en-note>]]></content>
-            </note></en-export>"#,
-        );
-        let report = import_enex_into(&xml, &dir).unwrap();
+            </note></en-export>"#;
+        let report = import_enex_into(xml, &dir).unwrap();
         assert_eq!(report.images, 0);
         let md: Vec<_> = fs::read_dir(&dir)
             .unwrap()

@@ -303,7 +303,7 @@ export const SettingsDialog = ({
       const { invoke } = await import('@tauri-apps/api/core');
       const report = await invoke<{
         total: number; imported: number; images: number;
-        skipped_attachments: number; encrypted: number; failed: string[];
+        skipped_attachments: number; encrypted: number; corrupt_attachments: number; failed: string[];
       }>('import_enex', { path: sel });
       let msg = tr('settings', 'enexReport')
         .replace('{a}', String(report.imported))
@@ -311,6 +311,9 @@ export const SettingsDialog = ({
         .replace('{c}', String(report.images))
         .replace('{d}', String(report.skipped_attachments))
         .replace('{e}', String(report.encrypted));
+      if (report.corrupt_attachments > 0) {
+        msg += tr('settings', 'enexCorruptTail').replace('{n}', String(report.corrupt_attachments));
+      }
       if (report.failed.length) {
         msg += tr('settings', 'enexFailedTail')
           .replace('{list}', report.failed.slice(0, 5).join('；'));
