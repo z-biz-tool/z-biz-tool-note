@@ -317,7 +317,13 @@ export const SettingsDialog = ({
       }
       setImportMsg(msg);
     } catch (e) {
-      setImportMsg(String(e));
+      // 浏览器演示环境没有对话框插件/Tauri IPC，给一句人话而不是裸 TypeError
+      const detail = e instanceof Error ? e.message : String(e);
+      setImportMsg(
+        /invoke|dialog|Tauri/i.test(detail)
+          ? '当前环境没有 Tauri 对话框，请在桌面应用里使用导入'
+          : '导入失败：' + detail,
+      );
     } finally {
       setImporting(false);
     }
