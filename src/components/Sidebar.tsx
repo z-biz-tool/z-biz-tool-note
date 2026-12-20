@@ -81,6 +81,9 @@ interface SidebarProps {
 
 type TabType = 'files' | 'recent' | 'search' | 'tags';
 
+/** 单个目录一次最多铺开的子行数；超出部分由「显示全部」按需放开。 */
+const FILE_TREE_ROW_BUDGET = 400;
+
 export const Sidebar = ({
   isOpen, currentDir, currentNote, onOpenFile, onNewNote, onOpenFolder, onRefresh, refreshKey, onRename, onDelete,
   tags = [], onTagClick, activeTag, onOpenSettings, onOpenAI, onOpenAsk, onCreateDaily, width, onToggle,
@@ -90,6 +93,10 @@ export const Sidebar = ({
   const [activeTab, setActiveTab] = useState<TabType>('files');
   const [fileTree, setFileTree] = useState<FileItem[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+  // 每个目录的渲染预算（见 renderBudgeted）：展开一个 3000 篇的目录不该一次性
+  // 铺 3000 行 DOM。默认只铺 FILE_TREE_ROW_BUDGET 行，用户点「显示全部」才放开
+  // —— 与标签树 MAX_VISIBLE_TAGS 同一套思路。
+  const [treeBudgets, setTreeBudgets] = useState<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>(listRecentFiles);
   const [searchResults, setSearchResults] = useState<Array<{ filePath: string; fileName: string; snippet: string; line: number }>>([]);
@@ -276,8 +283,15 @@ export const Sidebar = ({
       if (!isExpanded && !file.children) {
         const result = await listFiles(file.path);
         if (result.success && result.files) {
-          (file as any).children = result.files.filter((f: FileItem) => !f.name.startsWith('.'));
-          setFileTree(prev => [...prev]);
+          const kids = result.files.filter((f: FileItem) => !f.name.startsWith('.'));
+          // 不可变更新：直接改 state 里的节点再 setFileTree([...prev]) 是靠浅拷贝
+          // 顶出来的渲染，谁持有旧树谁的数据就被悄悄改了
+          const withChildren = (nodes: FileItem[]): FileItem[] =>
+            nodes.map(n => {
+              if (n.path === file.path) return { ...n, children: kids } as FileItem;
+              return (n as any).children ? ({ ...n, children: withChildren((n as any).children) } as FileItem) : n;
+            });
+          setFileTree(prev => withChildren(prev));
         }
       }
     } else if (file.isFile) {
@@ -653,6 +667,24 @@ export const Sidebar = ({
     }, 300);
   };
 
+  const renderBudgeted = (kids: FileItem[], depth: number, budgetKey: string): React.ReactNode => {
+    const budget = treeBudgets[budgetKey] ?? FILE_TREE_ROW_BUDGET;
+    if (kids.length <= budget) return renderFileTree(kids, depth);
+    const rest = kids.length - budget;
+    return (
+      <>
+        {renderFileTree(kids.slice(0, budget), depth)}
+        <button
+          className="sidebar-tree-more"
+          style={{ paddingLeft: `${treeIndent(depth) + 20}px` }}
+          onClick={() => setTreeBudgets(prev => ({ ...prev, [budgetKey]: kids.length }))}
+        >
+          还有 {rest} 项未显示，点击全部展开
+        </button>
+      </>
+    );
+  };
+
   const renderFileTree = (files: FileItem[], depth = 0): React.ReactNode => {
     return files.map(file => (
       <div
@@ -687,7 +719,7 @@ export const Sidebar = ({
                 <ChevronRight size={12} />
               </span>
             </button>
-            {expandedFolders.has(file.path) && (file as any).children && renderFileTree((file as any).children, depth + 1)}
+            {expandedFolders.has(file.path) && (file as any).children && renderBudgeted((file as any).children, depth + 1, file.path)}
           </>
         ) : (
           <button
@@ -822,7 +854,7 @@ export const Sidebar = ({
                 </button>
               </div>
             ) : (
-              renderFileTree(fileTree)
+              renderBudgeted(fileTree, 0, '')
             )}
           </div>
         </>

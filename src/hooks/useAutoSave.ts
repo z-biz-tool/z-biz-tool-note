@@ -3,6 +3,16 @@ import { useEffect, useRef } from 'react';
 const WAL_KEY = 'zennote-wal-v1';
 /** 单篇 WAL 条目大小上限：超过此值不写入（localStorage 配额 5MB 兜底） */
 const MAX_WAL_ENTRY_BYTES = 2 * 1024 * 1024; // 2MB
+/**
+ * WAL 落盘节流窗口（毫秒）。
+ *
+ * 此前每次击键都同步做一次「读出整个 WAL 字符串 → JSON.parse → 改一条 →
+ * JSON.stringify 整个 map → 写回」。2MB 的大笔记一击键就是数 MB 的解析加
+ * 序列化压在主线程上，输入直接掉帧。现在写入只更新内存镜像，300ms 尾部
+ * 合并刷一次 localStorage：崩溃恢复的粒度从「逐击键」变成「最近 300ms」，
+ * 仍远小于自动保存 2s 的去抖窗口，数据安全口径（≤2s）不变。
+ */
+const WAL_FLUSH_DEBOUNCE_MS = 300;
 
 export interface WalEntry {
   filePath: string;
@@ -11,6 +21,52 @@ export interface WalEntry {
 }
 
 type WalMap = Record<string, WalEntry>;
+
+/** localStorage 的内存镜像：会话内它是唯一事实源，localStorage 只是落盘副本。 */
+let walMirror: WalMap | null = null;
+let walFlushTimer: number | null = null;
+
+function ensureMirror(): WalMap {
+  if (walMirror) return walMirror;
+  try {
+    const raw = localStorage.getItem(WAL_KEY);
+    walMirror = raw ? (JSON.parse(raw) as WalMap) : {};
+  } catch (e) {
+    console.warn('[WAL] 解析失败:', e);
+    walMirror = {};
+  }
+  return walMirror;
+}
+
+/** 把镜像同步写进 localStorage（beforeunload / 页面隐藏时的兜底路径）。 */
+function flushWalNow(): void {
+  if (walFlushTimer !== null) {
+    clearTimeout(walFlushTimer);
+    walFlushTimer = null;
+  }
+  if (!walMirror) return;
+  try {
+    localStorage.setItem(WAL_KEY, JSON.stringify(walMirror));
+  } catch (e) {
+    // localStorage 满 / 隐私模式禁用：降级为 console 提示，不阻塞保存流程
+    console.warn('[WAL] 写入失败:', e);
+  }
+}
+
+function scheduleWalFlush(): void {
+  if (walFlushTimer !== null) return;
+  // Node 测试环境没有 window：不挂定时器，读取路径走内存镜像，clear() 即时落盘
+  if (typeof window === 'undefined') return;
+  walFlushTimer = window.setTimeout(flushWalNow, WAL_FLUSH_DEBOUNCE_MS);
+}
+
+// 标签页被切到后台/最小化时把没落盘的镜像补写一次：移动端 WebView 在后台
+// 可能直接被杀，只挂 beforeunload 接不住这条路径。Node 测试环境没有 document。
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushWalNow();
+  });
+}
 
 /**
  * Write-Ahead Log 兜底机制。
@@ -21,6 +77,7 @@ type WalMap = Record<string, WalEntry>;
  * - 用 localStorage 而非 IndexedDB：同步 API + 简单无异步依赖
  * - 单篇 > 2MB 时跳过（避免把 5MB 配额填满）
  * - 写入是幂等的：同一 filePath 反复写覆盖旧条目（去抖时反复调用 → 只留最新）
+ * - 写入按 300ms 尾部节流合并落盘（见 WAL_FLUSH_DEBOUNCE_MS），镜像常驻内存
  * - 恢复时一次清空，避免下次启动又重复弹窗
  *
  * 局限性：
@@ -36,39 +93,30 @@ export const walStore = {
       );
       return;
     }
-    try {
-      const map = this.readAll();
-      map[filePath] = { filePath, content, ts: Date.now() };
-      localStorage.setItem(WAL_KEY, JSON.stringify(map));
-    } catch (e) {
-      // localStorage 满 / 隐私模式禁用：降级为 console 提示，不阻塞保存流程
-      console.warn('[WAL] 写入失败:', e);
-    }
+    const map = ensureMirror();
+    map[filePath] = { filePath, content, ts: Date.now() };
+    scheduleWalFlush();
+  },
+
+  flush(): void {
+    flushWalNow();
   },
 
   clear(filePath: string): void {
-    try {
-      const map = this.readAll();
-      delete map[filePath];
-      localStorage.setItem(WAL_KEY, JSON.stringify(map));
-    } catch (e) {
-      console.warn('[WAL] 清理失败:', e);
-    }
+    const map = ensureMirror();
+    delete map[filePath];
+    // 清理通常发生在保存成功/放弃恢复的收尾处，立即落盘，别让 300ms 窗口
+    // 里一次崩溃把「该删的条目」又带回来（重启弹出早已保存的内容）。
+    flushWalNow();
   },
 
   clearIfContent(filePath: string, content: string): void {
     // A completed save may only remove its own snapshot, never newer edits.
-    if (this.readAll()[filePath]?.content === content) this.clear(filePath);
+    if (ensureMirror()[filePath]?.content === content) this.clear(filePath);
   },
 
   readAll(): WalMap {
-    try {
-      const raw = localStorage.getItem(WAL_KEY);
-      return raw ? (JSON.parse(raw) as WalMap) : {};
-    } catch (e) {
-      console.warn('[WAL] 解析失败:', e);
-      return {};
-    }
+    return ensureMirror();
   },
 };
 

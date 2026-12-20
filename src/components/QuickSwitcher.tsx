@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { FileText, ArrowUp, ArrowDown } from 'lucide-react';
 
 interface QuickSwitcherProps {
@@ -6,6 +6,9 @@ interface QuickSwitcherProps {
   onSelect: (filePath: string) => void;
   onClose: () => void;
 }
+
+/** 列表渲染上限：万篇库里空查询渲染一万行 DOM 既卡也看不到底。 */
+const MAX_VISIBLE = 100;
 
 export const QuickSwitcher = ({ files, onSelect, onClose }: QuickSwitcherProps) => {
   const [query, setQuery] = useState('');
@@ -16,22 +19,25 @@ export const QuickSwitcher = ({ files, onSelect, onClose }: QuickSwitcherProps) 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
-  
+
   // 阻止向下滚动到列表底部后继续滚动时触发滚动事件
   const preventScroll = useRef(false);
 
-  const sortedFiles = [...files].sort((a, b) => {
-    if (a.lastModified && b.lastModified) {
-      return b.lastModified - a.lastModified;
-    }
-    return 0;
-  });
-
-  const filtered = sortedFiles.filter(
-    (f) =>
-      f.name.toLowerCase().includes(query.toLowerCase()) ||
-      f.path.toLowerCase().includes(query.toLowerCase())
-  );
+  // 排序 + 过滤只在 files/query 变化时算一次；不 memo 的话每次击键重渲染都全量 sort
+  const filtered = useMemo(() => {
+    const sorted = [...files].sort((a, b) => {
+      if (a.lastModified && b.lastModified) {
+        return b.lastModified - a.lastModified;
+      }
+      return 0;
+    });
+    const matched = sorted.filter(
+      (f) =>
+        f.name.toLowerCase().includes(query.toLowerCase()) ||
+        f.path.toLowerCase().includes(query.toLowerCase()),
+    );
+    return matched.length > MAX_VISIBLE ? matched.slice(0, MAX_VISIBLE) : matched;
+  }, [files, query]);
 
   useEffect(() => {
     setSelectedIndex(0);

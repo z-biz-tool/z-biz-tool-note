@@ -557,8 +557,6 @@ export const electronAPI = {
         }
         case 'search-in-files':
           return { success: true, matches: demoSearch(args[1]) };
-        case 'read-file-stats':
-          return { success: true, stats: { size: 0, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), isFile: true, isDirectory: false } };
         case 'open-file-in-finder':
           return { success: false, error: '浏览器模式不可用' };
         case 'save-image':
@@ -785,8 +783,6 @@ export const electronAPI = {
         case 'index-delete-note':
           await invoke('index_delete_note', { path: args[0] });
           return { success: true };
-        case 'read-file-stats':
-          return { success: true, stats: { size: 0, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), isFile: true, isDirectory: false } };
         case 'open-file-in-finder': {
           // 2026-10-22：后端补上了 show_in_folder（原先这个通道在 Tauri 模式下
           // 直接返回「暂不支持」⇒ 桌面上是个假入口；前端其实也没在用它）。
@@ -982,9 +978,4 @@ export const electronAPI = {
       return { success: false, error: e?.toString() || 'Tauri 调用失败' };
     }
   },
-
-  // 以下为 Electron IPC 事件存根，Tauri 中不需要（快捷键由 React 层处理）
-  send: (_channel: string, ..._args: any[]) => {},
-  on: (_channel: string, _callback: (...args: any[]) => void) => {},
-  removeAllListeners: (_channel: string) => {},
 };

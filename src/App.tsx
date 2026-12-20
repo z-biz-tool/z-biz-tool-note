@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { startDeepLinkReceiver } from 'z-biz-tool-shared/protocol';
 import { resolveNoteDeepLink, type HandoffItem } from './_shared/deepLink';
 import { electronAPI, mustSucceed, formatMtime, errText } from './lib/electronAPI';
-import { DialogHost, ToastHost, confirmDialog, notify, promptDialog, validateUrl, type ToastKind } from './lib/dialogs';
+import { DialogHost, ToastHost, confirmDialog, notify, type ToastKind } from './lib/dialogs';
 import { applyTheme, storedThemeName, THEMES } from './lib/themes';
 import { Sidebar } from './components/Sidebar';
 import { Editor } from './components/Editor';
@@ -39,7 +39,7 @@ import { useI18n } from './lib/i18n';
 import { Resizer } from './components/Resizer';
 import { PanelHeader } from './components/PanelHeader';
 import { ListTree, Link2, Sparkles, Network, FileText, ScanSearch } from 'lucide-react';
-import type { Note, ThemeName, EditorMode, HeadingItem, Command, WikiLinkItem, GraphNode, GraphLink, AIConfig, AIMessage, Template, Tag, Backlink, Config } from './types';
+import type { Note, ThemeName, EditorMode, HeadingItem, Command, GraphNode, GraphLink, AIConfig, AIMessage, Template, Tag, Backlink, Config } from './types';
 import type { AIAction } from './components/AIPanel';
 
 // 懒加载重型组件
@@ -1078,75 +1078,8 @@ const App = () => {
     refreshKnowledgeIndex(currentDir);
   }, [currentDir, templates, createAndOpenNote, refreshFileList, refreshKnowledgeIndex, showToast]);
 
-  // Electron IPC listeners
-  // 注意：此 effect 依赖数组为 []，所有 handler 闭包捕获的是首次渲染的值。
-  // 当前应用已迁移至 Tauri，electronAPI.isElectron 为 false，此 effect 会直接 return，
-  // 因此过期闭包不会造成实际问题。若将来恢复 Electron 支持，需将 handler 改为 ref 或添加依赖。
-  useEffect(() => {
-    if (!electronAPI.isElectron) return;
-
-    const handlers: Record<string, (...args: any[]) => void> = {
-      'new-note': () => handleNewNote(),
-      'open-file': (filePath: string) => handleOpenFile(filePath),
-      'open-folder': (dirPath: string) => handleOpenFolder(dirPath),
-      'save-file': () => handleSave(),
-      'save-file-as': () => handleSaveAs(),
-      'export-html': () => handleExportHtml(),
-      'export-pdf': () => handleExportPdf(),
-      'toggle-source-mode': () => setEditorMode(prev => prev === 'wysiwyg' ? 'source' : 'wysiwyg'),
-      'toggle-focus-mode': () => setFocusMode(prev => !prev),
-      'toggle-typewriter-mode': () => setTypewriterMode(prev => !prev),
-      'toggle-sidebar': () => setSidebarOpen(prev => !prev),
-      'toggle-outline': () => setOutlineOpen(prev => !prev),
-      'toggle-dark-mode': () => cycleTheme(),
-      'toggle-find-replace': () => setShowFindReplace(prev => !prev),
-      'quick-switch': () => setShowQuickSwitcher(true),
-      'command-palette': () => setShowCommandPalette(true),
-      'insert-table': () => editorRef.current?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
-      'insert-image': async () => {
-        const url = await promptDialog({
-          title: '插入图片',
-          placeholder: 'https://… 或图片的相对路径',
-          confirmText: '插入',
-          validate: validateUrl,
-        });
-        if (url) editorRef.current?.chain().focus().setImage({ src: url }).run();
-      },
-      'insert-link': async () => {
-        const url = await promptDialog({
-          title: '插入链接',
-          placeholder: 'https://… 或 [[双链目标]]',
-          confirmText: '插入',
-          validate: validateUrl,
-        });
-        if (url) editorRef.current?.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
-      },
-      'insert-code-block': () => editorRef.current?.chain().focus().toggleCodeBlock().run(),
-      'insert-math': () => editorRef.current?.chain().focus().toggleMath().run(),
-      'insert-horizontal-rule': () => editorRef.current?.chain().focus().setHorizontalRule().run(),
-      'insert-emoji': () => { /* handled by Editor component */ },
-      'insert-math-formula': () => editorRef.current?.chain().focus().toggleMath().run(),
-      // Knowledge management
-      'toggle-graph': () => setShowKnowledgeGraph(prev => !prev),
-      'toggle-backlinks': () => setShowBacklinks(prev => !prev),
-      'create-daily-note': () => handleCreateDaily(),
-      'insert-template': () => setShowQuickInsert(true),
-      // AI
-      'toggle-ai-panel': () => setShowAIPanel(prev => !prev),
-      'open-settings': () => setShowSettings(true),
-      'ai-summarize': () => { setShowAIPanel(true); /* user clicks Summarize */ },
-      'ai-tags': () => { setShowAIPanel(true); },
-      'ai-outline': () => { setShowAIPanel(true); },
-    };
-
-    Object.entries(handlers).forEach(([event, handler]) => {
-      electronAPI.on(event, (...args: any[]) => handler(...args));
-    });
-
-    return () => {
-      Object.keys(handlers).forEach(event => electronAPI.removeAllListeners(event));
-    };
-  }, []);
+  // Electron IPC listeners 已随 Electron 迁移删除：electronAPI.isElectron 恒为
+  // false，这段 effect 从未执行过；快捷键统一由 useKeyboard（T4-05）处理。
 
   // 键盘快捷键已抽到 useKeyboard hook（T4-05）。
   // 快捷键表定义在下方 menuActionsRef 之后 —— 表里的 handler 要用
@@ -1164,6 +1097,9 @@ const App = () => {
       for (const t of openTabsRef.current) {
         if (t.isDirty && t.filePath) walStore.write(t.filePath, t.content);
       }
+      // write() 只进内存镜像、按 300ms 节流落盘；关窗没有下一帧可等，
+      // 这里必须同步补一次刷盘，兜底才真的在 localStorage 里。
+      walStore.flush();
       void flushAllDirtyRef.current?.();
       if (hasDirty) {
         e.preventDefault();
@@ -1475,7 +1411,6 @@ const App = () => {
             onToggleFindReplace={() => {}}
             onStatsChange={setSplitStats}
             onHeadingsChange={setSplitHeadings}
-            onWikiLinksChange={() => {}}
             currentFilePath={fp}
             editorRef={editorRefSplit}
             onActiveHeadingChange={handleSplitActiveHeadingChange}
@@ -1510,7 +1445,6 @@ const App = () => {
             onStatsChange={setStats}
             onHeadingsChange={setHeadings}
             documentWide={rightPanelWide}
-            onWikiLinksChange={handleWikiLinksChange}
             currentFilePath={fp}
             editorRef={editorRef}
             onActiveHeadingChange={handleActiveHeadingChange}
@@ -1817,10 +1751,6 @@ const App = () => {
   // Wiki links are now tracked globally via refreshKnowledgeIndex (reads all notes).
   // This handler is kept for the Editor's prop interface but does not mutate graph state
   // (the previous implementation duplicated links on every keystroke).
-  const handleWikiLinksChange = useCallback((_links: WikiLinkItem[]) => {
-    // no-op: graph is rebuilt by refreshKnowledgeIndex after save / folder open
-  }, []);
-
   const handleJumpToHeading = useCallback((pos: number) => {
     editorRef.current?.jumpToHeading?.(pos);
   }, []);

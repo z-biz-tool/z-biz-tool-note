@@ -420,6 +420,14 @@ body {
 .sidebar-folder-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-folder-menu-time { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .sidebar-folder-menu-sep { height: 1px; background: var(--border-color); margin: 4px 0; }
+/* 文件树渲染预算：目录子行超过预算时，截断列表尾部给一条「显示全部」 */
+.sidebar-tree-more {
+  display: block; width: 100%; text-align: left;
+  padding: 6px 14px 6px 34px; margin: 0;
+  background: none; border: none; border-radius: 6px;
+  color: var(--text-muted); font-size: 12px; cursor: pointer;
+}
+.sidebar-tree-more:hover { background: var(--bg-tertiary); color: var(--text-primary); }
 /* ===== 子树预览浮层：目录行「⟩」点开的紧凑层级视图 ===== */
 /* 触发点：目录行尾部的小箭头，hover 行时才现身，不抢正常点击的视觉 */
 .sidebar-folder-item { position: relative; }

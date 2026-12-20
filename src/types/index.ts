@@ -39,12 +39,6 @@ export interface HeadingItem {
   pos: number;
 }
 
-export interface WikiLinkItem {
-  sourcePath: string;
-  targetPath: string;
-  text: string;
-}
-
 export interface GraphNode {
   id: string;
   name: string;

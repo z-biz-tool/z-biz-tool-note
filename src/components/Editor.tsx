@@ -53,7 +53,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react
 import { electronAPI, errText } from '../lib/electronAPI';
 import { notify } from '../lib/dialogs';
 import { readSearchState } from '../lib/SearchEnhancedExtension';
-import type { EditorMode, HeadingItem, WikiLinkItem, NoteStats } from '../types';
+import type { EditorMode, HeadingItem, NoteStats } from '../types';
 
 import 'katex/dist/katex.min.css';
 
@@ -86,7 +86,6 @@ interface EditorProps {
   onToggleFindReplace: () => void;
   onStatsChange: (stats: NoteStats) => void;
   onHeadingsChange: (headings: HeadingItem[]) => void;
-  onWikiLinksChange: (links: WikiLinkItem[]) => void;
   currentFilePath: string;
   editorRef: React.MutableRefObject<any>;
   onActiveHeadingChange?: (id: string | null) => void;
@@ -123,7 +122,6 @@ export const Editor = ({
   onToggleFindReplace,
   onStatsChange,
   onHeadingsChange,
-  onWikiLinksChange,
   currentFilePath,
   editorRef,
   onActiveHeadingChange,
@@ -186,7 +184,6 @@ export const Editor = ({
   const updateTimerRef = useRef<number>(0);
   const updateStatsRef = useRef<() => void>(() => {});
   const updateHeadingsRef = useRef<() => void>(() => {});
-  const updateWikiLinksRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -287,7 +284,6 @@ export const Editor = ({
       updateTimerRef.current = window.setTimeout(() => {
         updateStatsRef.current();
         updateHeadingsRef.current();
-        updateWikiLinksRef.current();
       }, 300);
     },
     onSelectionUpdate: () => {
@@ -351,12 +347,11 @@ export const Editor = ({
     // 灌完之后同步基准 = App 侧当前的往返态
     if (docReplaced) lastSyncedRef.current = content;
 
-    // 字数/大纲/双链都只在 onUpdate 里刷新，而上面刻意不发 onUpdate 事件，
+    // 字数/大纲都只在 onUpdate 里刷新，而上面刻意不发 onUpdate 事件，
     // 于是打开或切换笔记后状态栏仍是上一篇的数字、大纲是空的，要敲一个字才归位。
     if (docReplaced) {
       updateStatsRef.current();
       updateHeadingsRef.current();
-      updateWikiLinksRef.current();
     }
   }, [content, editor, noteId, editorMode]);
 
@@ -509,24 +504,6 @@ export const Editor = ({
     onActiveHeadingChange?.(activeId);
   }, [editor, onHeadingsChange, onActiveHeadingChange]);
   updateHeadingsRef.current = updateHeadings;
-
-  const updateWikiLinks = useCallback(() => {
-    if (!editor) return;
-    const links: WikiLinkItem[] = [];
-    const wikiLinkRegex = /\[\[([^\]]+)\]\]/g;
-    const markdown = editor.getMarkdown();
-    let match;
-    while ((match = wikiLinkRegex.exec(markdown)) !== null) {
-      const text = match[1];
-      links.push({
-        sourcePath: currentFilePath,
-        targetPath: text + '.md',
-        text,
-      });
-    }
-    onWikiLinksChange(links);
-  }, [editor, onWikiLinksChange, currentFilePath]);
-  updateWikiLinksRef.current = updateWikiLinks;
 
   // 粘贴/拖进来的图片先试着存进笔记图库，拿到 images/xxx 相对路径；存不成才内嵌 base64。
   // 两种"存不成"必须分开：浏览器演示区本来就没有图库（内嵌是预期行为，不用打扰用户），
