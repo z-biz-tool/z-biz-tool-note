@@ -92,6 +92,7 @@ interface Translations {
     tabAppearance: string;
     tabTemplates: string;
     tabSearch: string;
+    tabData: string;
     close: string;
     aiHint: string;
     enableAI: string;
@@ -143,6 +144,12 @@ interface Translations {
     builtinNote: string;
     cancel: string;
     save: string;
+    enexHint: string;
+    enexPick: string;
+    enexImporting: string;
+    enexReport: string;
+    enexFailedTail: string;
+    enexPickTitle: string;
   };
   meta: {
     aliases: string;
@@ -283,6 +290,13 @@ const translations: Record<Language, Translations> = {
       tabAppearance: 'Appearance',
       tabTemplates: 'Templates',
       tabSearch: 'Search',
+      tabData: 'Data',
+      enexHint: 'Import notes exported from Evernote/印象笔记 (.enex). Titles, tags, checklists, links, tables and images are converted; everything lands as brand-new notes, existing ones are never touched.',
+      enexPick: 'Import Evernote .enex…',
+      enexImporting: 'Importing…',
+      enexReport: 'Imported {a}/{b} notes · images {c} · attachments skipped {d} · encrypted blocks {e}',
+      enexFailedTail: '; failed: {list}',
+      enexPickTitle: 'Choose an .enex export',
       close: 'Close settings',
       aiHint: 'Works with any OpenAI-compatible endpoint: OpenAI, DeepSeek, Zhipu, Kimi, Ollama (',
       aiHintTail: '), etc.',
@@ -472,6 +486,13 @@ const translations: Record<Language, Translations> = {
       tabAppearance: '外观',
       tabTemplates: '模板',
       tabSearch: '搜索',
+      tabData: '数据',
+      enexHint: '导入 Evernote / 印象笔记导出的 .enex 文件。标题、标签、任务清单、链接、表格和图片都会转换，全部落成全新笔记，绝不改动已有笔记。',
+      enexPick: '导入 Evernote .enex…',
+      enexImporting: '导入中…',
+      enexReport: '已导入 {a}/{b} 篇 · 图片 {c} 张 · 附件未迁移 {d} 个 · 加密块 {e} 个',
+      enexFailedTail: '；失败：{list}',
+      enexPickTitle: '选择 .enex 导出文件',
       close: '关闭设置',
       aiHint: '支持任意 OpenAI 兼容接口：OpenAI、DeepSeek、智谱、Kimi、Ollama（',
       aiHintTail: '）等。',

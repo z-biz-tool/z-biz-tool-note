@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Save, Plus, Trash2, FileText, RotateCw, Sparkles, Type, Search } from 'lucide-react';
+import { Save, Plus, Trash2, FileText, RotateCw, Sparkles, Type, Search, Database } from 'lucide-react';
 import type { AIConfig, Template, Config } from '../types';
 import { getIndexStatus, rebuildIndex, type IndexStatus } from '../lib/searchIndex';
 import { BUILTIN_TEMPLATES } from '../lib/templates';
@@ -52,13 +52,15 @@ export const SettingsDialog = ({
   open, aiConfig, templates, config, currentDir, onSaveAI, onSaveTemplates, onSaveConfig, onClose
 }: SettingsDialogProps) => {
   const { t: tr } = useI18n();
-  const [tab, setTab] = useState<'ai' | 'templates' | 'appearance' | 'search'>('ai');
+  const [tab, setTab] = useState<'ai' | 'templates' | 'appearance' | 'search' | 'data'>('ai');
   const [ai, setAI] = useState<AIConfig>(aiConfig);
   const [tpls, setTpls] = useState<Template[]>(templates.length ? templates : BUILTIN_TEMPLATES);
   const [editingTpl, setEditingTpl] = useState<Template | null>(null);
   const [cfg, setCfg] = useState<Config>(config);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState('');
 
   // ── AI 服务商的交互状态 ──
   // 预设、模型列表、进行中的动作、上一次失败/成功。全部是「瞬态」，
@@ -283,6 +285,44 @@ export const SettingsDialog = ({
     if (editingTpl?.id === id) setEditingTpl(null);
   };
 
+  // Evernote .enex 迁移：选文件 → import_enex → 文本报告。
+  // 对话框与 invoke 动态 import，浏览器演示环境下不至于整页崩掉。
+  const pickAndImportEnex = async () => {
+    if (importing) return;
+    setImportMsg('');
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const sel = await open({
+        title: tr('settings', 'enexPickTitle'),
+        multiple: false,
+        directory: false,
+        filters: [{ name: 'Evernote Export', extensions: ['enex'] }],
+      });
+      if (!sel || Array.isArray(sel)) return;
+      setImporting(true);
+      const { invoke } = await import('@tauri-apps/api/core');
+      const report = await invoke<{
+        total: number; imported: number; images: number;
+        skipped_attachments: number; encrypted: number; failed: string[];
+      }>('import_enex', { path: sel });
+      let msg = tr('settings', 'enexReport')
+        .replace('{a}', String(report.imported))
+        .replace('{b}', String(report.total))
+        .replace('{c}', String(report.images))
+        .replace('{d}', String(report.skipped_attachments))
+        .replace('{e}', String(report.encrypted));
+      if (report.failed.length) {
+        msg += tr('settings', 'enexFailedTail')
+          .replace('{list}', report.failed.slice(0, 5).join('；'));
+      }
+      setImportMsg(msg);
+    } catch (e) {
+      setImportMsg(String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={tr('settings', 'title')} onClick={closeAndRevert}>
       {/* 设置弹窗固定 760×540：左侧竖排导航 + 右侧内容区。
@@ -307,6 +347,10 @@ export const SettingsDialog = ({
             <button className={`settings-nav-item ${tab === 'search' ? 'active' : ''}`} onClick={() => setTab('search')}>
               <Search size={15} />
               <span>{tr('settings', 'tabSearch')}</span>
+            </button>
+            <button className={`settings-nav-item ${tab === 'data' ? 'active' : ''}`} onClick={() => setTab('data')}>
+              <Database size={15} />
+              <span>{tr('settings', 'tabData')}</span>
             </button>
             <div className="settings-nav-footer">
               <button className="btn-secondary" onClick={closeAndRevert}>{tr('settings', 'cancel')}</button>
@@ -579,6 +623,27 @@ export const SettingsDialog = ({
                     {editingTpl.builtin && tr('settings', 'builtinNote')}
                   </p>
                 </div>
+              )}
+            </div>
+          )}
+          {tab === 'data' && (
+            <div className="settings-form">
+              <p className="settings-hint">
+                {tr('settings', 'enexHint')}
+              </p>
+
+              <div className="setting-item">
+                <label>{tr('settings', 'enexPick')}</label>
+                <button className="btn-secondary" disabled={importing} onClick={pickAndImportEnex}>
+                  <Plus size={13} />
+                  {importing ? tr('settings', 'enexImporting') : tr('settings', 'enexPick')}
+                </button>
+              </div>
+
+              {importMsg && (
+                <p className="settings-hint" role="status">
+                  {importMsg}
+                </p>
               )}
             </div>
           )}

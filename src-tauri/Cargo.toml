@@ -50,6 +50,10 @@ cap-meeting = { path = "../../z-biz-tool-capability/crates/cap-meeting", version
 # 能力层：外部文档文本提取（pdf/docx/pptx → 纯文本），原 kb 仓上传问答的解析半边。
 # 导入为笔记后才能进 BM25 索引、被问笔记引用。尚未发 crates.io，走 path 依赖。
 cap-doc = { path = "../../z-biz-tool-capability/crates/cap-doc", version = "0.1.0" }
+# enex 迁移：XML 解析走 roxmltree（外部输入健壮性优先，不手写状态机），
+# en-media 的 hash 是附件数据 MD5，用 md-5 匹配图片
+roxmltree = "0.20"
+md-5 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
 notify = "6"
 parking_lot = "0.12"

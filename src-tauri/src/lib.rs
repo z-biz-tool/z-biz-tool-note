@@ -3,6 +3,7 @@ mod atomic_write;
 #[cfg(test)]
 mod bench;
 mod commands;
+mod enex;
 mod extract;
 mod index;
 #[cfg(test)]
@@ -63,6 +64,7 @@ pub fn run() {
             commands::export_note,
             commands::import_note,
             commands::import_document,
+            enex::import_enex,
             commands::list_trash,
             commands::restore_note,
             commands::permanent_delete_note,
