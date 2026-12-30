@@ -1235,33 +1235,16 @@ fn list_dir_single(dir: &PathBuf) -> Result<Vec<FileEntry>, String> {
             .to_string_lossy()
             .to_string();
 
-        // 只显示目录和常见文件类型
         let is_dir = metadata.is_dir();
         // 工具产物目录（.git / node_modules / .worktrees …）不进文件树：
         // 与索引侧同一份清单，用户看到的树与被检索的语料保持一致。
         if is_dir && is_excluded_dir(&path) {
             continue;
         }
+        // 文件不再按扩展名过滤：应用被当通用文件树用，stores/types 这类
+        // 只装 .ts 的目录曾被旧白名单静默滤成"空文件夹"，看着像在撒谎。
+        // 打开不支持类型时的兜底由前端 fileTypes 路由负责。
         let is_file = !is_dir;
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !is_dir
-            && !matches!(
-                ext,
-                "md" | "markdown"
-                    | "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "gif"
-                    | "webp"
-                    | "svg"
-                    | "pdf"
-                    | "doc"
-                    | "docx"
-                    | "txt"
-            )
-        {
-            continue;
-        }
 
         let modified = metadata
             .modified()
