@@ -49,6 +49,17 @@ const EXT_MAP: Record<string, FileKind> = {
   sh: 'code', bash: 'code', zsh: 'code', fish: 'code',
   sql: 'code', vue: 'code', svelte: 'code',
   gradle: 'code', properties: 'code', dockerfile: 'code',
+  // 常见但容易被漏掉的：脚本/构建/工程文件
+  bat: 'code', cmd: 'code', ps1: 'code', cfg: 'code',
+  lua: 'code', dart: 'code', scala: 'code', r: 'code', jl: 'code',
+  pl: 'code', pm: 'code', ex: 'code', exs: 'code', hs: 'code', clj: 'code',
+  groovy: 'code', tf: 'code', hcl: 'code', graphql: 'code', proto: 'code',
+  cmake: 'code', mk: 'code', mak: 'code', diff: 'code', patch: 'code',
+  sln: 'code', csproj: 'code', vbproj: 'code', fs: 'code', fsx: 'code',
+  vb: 'code', ipynb: 'code', lock: 'code',
+  // 无扩展名文件（dockerfile、Makefile、LICENSE、.gitignore…）按代码/文本打开；
+  // 真二进制由 App 侧 read_to_string 失败兜底回二进制查看器
+  '': 'code',
 };
 
 export const CODE_LANG_MAP: Record<string, string> = {
@@ -68,6 +79,12 @@ export const CODE_LANG_MAP: Record<string, string> = {
   sh: 'bash', bash: 'bash', zsh: 'bash', fish: 'shell',
   sql: 'sql',
   gradle: 'groovy', properties: 'properties', dockerfile: 'dockerfile',
+  bat: 'dos', cmd: 'dos', ps1: 'powershell', lua: 'lua', dart: 'dart',
+  scala: 'scala', r: 'r', jl: 'julia', pl: 'perl', pm: 'perl',
+  ex: 'elixir', exs: 'elixir', hs: 'haskell', clj: 'clojure',
+  groovy: 'groovy', tf: 'hcl', hcl: 'hcl', graphql: 'graphql', proto: 'protobuf',
+  cmake: 'cmake', mk: 'makefile', mak: 'makefile', diff: 'diff', patch: 'diff',
+  ipynb: 'json',
 };
 
 export function extOf(filename: string): string {

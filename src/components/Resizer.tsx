@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef } from 'react';
 
 interface ResizerProps {
   /** Current size in px */
@@ -19,60 +19,54 @@ interface ResizerProps {
  * - side="right"  → dragging left  increases size
  */
 export const Resizer = ({ size, onResize, side, min = 160, max = 600 }: ResizerProps) => {
-  // 拖拽期间监听器里不能用 React state：pointerdown 挂上去的监听器捕获的是
-  // 当时的闭包，state 每帧更新后监听器还拿着旧 size，宽度就会卡在原地
-  // （"看得见分隔条但拖不动"）。改记起点坐标，全程用 clientX 差值算，零依赖 state。
+  const ref = useRef<HTMLDivElement>(null);
   const dragStartRef = useRef<{ x: number; size: number } | null>(null);
+  // 每帧渲染的最新 props/回调都进 ref：监听器只挂一次，回调永远拿得到新值
+  const stateRef = useRef({ size, onResize, side, min, max });
+  stateRef.current = { size, onResize, side, min, max };
 
-  const onPointerMove = useCallback(
-    (e: PointerEvent) => {
-      const start = dragStartRef.current;
-      if (!start) return;
-      const dx = e.clientX - start.x;
-      const delta = side === 'left' ? dx : -dx;
-      const next = Math.min(max, Math.max(min, start.size + delta));
-      onResize(next);
-    },
-    [onResize, side, min, max]
-  );
-
-  const onPointerUp = useCallback(() => {
-    dragStartRef.current = null;
-    document.removeEventListener('pointermove', onPointerMove);
-    document.removeEventListener('pointerup', onPointerUp);
-    document.body.style.cursor = '';
-    document.body.style.userSelect = '';
-  }, [onPointerMove]);
-
-  const onPointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const down = (e: PointerEvent) => {
       e.preventDefault();
-      dragStartRef.current = { x: e.clientX, size };
+      dragStartRef.current = { x: e.clientX, size: stateRef.current.size };
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
-      document.addEventListener('pointermove', onPointerMove);
-      document.addEventListener('pointerup', onPointerUp);
-    },
-    [onPointerMove, onPointerUp, size]
-  );
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    };
+    const move = (e: PointerEvent) => {
+      const start = dragStartRef.current;
+      if (!start) return;
+      const s = stateRef.current;
+      const dx = e.clientX - start.x;
+      const delta = s.side === 'left' ? dx : -dx;
+      s.onResize(Math.min(s.max, Math.max(s.min, start.size + delta)));
+    };
+    const up = () => {
       dragStartRef.current = null;
-      document.removeEventListener('pointermove', onPointerMove);
-      document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [onPointerMove, onPointerUp]);
+    // 原生监听器挂在元素自身：不走 React 事件委托——委托层在部分环境
+    // （WebView2 实测）对 pointerdown 不可靠，分隔条会"看得见、拖不动"。
+    el.addEventListener('pointerdown', down);
+    return () => {
+      el.removeEventListener('pointerdown', down);
+      up();
+    };
+  }, []);
 
   return (
     <div
+      ref={ref}
       className={`resizer resizer-${side}`}
-      onPointerDown={onPointerDown}
       role="separator"
       aria-orientation="vertical"
+      aria-label="拖动调整面板宽度"
       aria-valuenow={size}
       aria-valuemin={min}
       aria-valuemax={max}

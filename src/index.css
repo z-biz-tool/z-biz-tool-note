@@ -6,8 +6,8 @@
   --text-secondary: #4b5157;
   --text-muted: #5f6b77;
   --border-color: #dee2e6;
-  --accent-color: #4f46e5;
-  --accent-hover: #4338ca;
+  --accent-color: #2563eb;
+  --accent-hover: #1d4ed8;
   --code-bg: #f1f3f5;
   --success-color: #10b981;
   --warning-color: #f59e0b;
@@ -54,7 +54,9 @@ body {
   line-height: 1.8;
   color: var(--text-primary);
   max-width: 820px;
-  margin: 0;
+  /* 文档列居中：只有 max-width 没有 auto 的话，宽窗口下正文顶左、
+     右侧留出一整条空白，看起来像布局坏了 */
+  margin: 0 auto;
 }
 /* 宽屏模式：去掉 max-width 让文档撑满整个编辑区 */
 .editor-container.is-wide .ProseMirror {
@@ -354,12 +356,127 @@ body {
 .tb-lang-btn:active { transform: scale(0.92); }
 .tb-lang-label { font-size: 10px; font-weight: 600; margin-left: 4px; transition: color 0.2s ease; }
 
-/* ===== Sidebar ===== */
+/* ===== 自绘标题栏（窗口 decorations:false）：☰ + 标题 + 窗口三键 ===== */
+.titlebar {
+  height: 38px; flex-shrink: 0;
+  display: flex; align-items: stretch;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  user-select: none;
+}
+.titlebar-menu-btn {
+  width: 42px; display: flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 0;
+  color: var(--text-secondary); cursor: pointer;
+  transition: background 0.15s var(--ease-out);
+}
+.titlebar-menu-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+.titlebar-menu-btn.active { background: var(--bg-tertiary); color: var(--text-primary); }
+
+/* ===== 应用菜单（☰）：一屏平铺 + 图标 + 快捷键（openidea 风格） ===== */
+.app-menu {
+  position: fixed; z-index: 1600;
+  min-width: 260px; max-width: 380px; max-height: 72vh; overflow-y: auto;
+  background: var(--bg-primary); border: 1px solid var(--border-color);
+  border-radius: 10px; box-shadow: var(--shadow-lg); padding: 6px;
+  animation: appDialogIn 0.12s ease-out;
+}
+.app-menu-group-label {
+  font-size: 11px; color: var(--text-muted);
+  padding: 7px 8px 2px; letter-spacing: 0.04em;
+}
+.app-menu-item {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border: none; border-radius: 6px; background: transparent;
+  color: var(--text-primary); font-size: 13px; text-align: left; cursor: pointer;
+}
+.app-menu-item:hover { background: var(--bg-tertiary); }
+.app-menu-item:disabled { opacity: 0.4; cursor: default; }
+.app-menu-item-icon { flex-shrink: 0; color: var(--text-muted); }
+.app-menu-item:hover .app-menu-item-icon { color: var(--text-primary); }
+.app-menu-item-label {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.app-menu-item-shortcut {
+  flex-shrink: 0; font-size: 11px; color: var(--text-muted);
+  font-family: var(--font-mono, monospace);
+}
+.app-menu-sep { height: 1px; background: var(--border-color); margin: 4px 6px; }
+.titlebar-drag {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 10px;
+}
+/* 文件夹切换按钮：JetBrains 项目切换器同款，点击弹最近文件夹列表 */
+.titlebar-folder-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 340px;
+  background: transparent; border: none; border-radius: 6px;
+  padding: 4px 8px; margin-left: 2px;
+  font-size: 12px; color: var(--text-muted); cursor: pointer;
+}
+.titlebar-folder-btn > span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.titlebar-folder-btn:hover,
+.titlebar-folder-btn.active { background: var(--bg-tertiary); color: var(--text-primary); }
+.titlebar-folder-btn > svg:last-child { opacity: 0.6; }
+.titlebar-btn {
+  width: 44px; display: flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 0;
+  color: var(--text-secondary); cursor: pointer;
+  transition: background 0.15s var(--ease-out);
+}
+.titlebar-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+/* 关闭键：Windows 惯例的红底白字 */
+.titlebar-btn.titlebar-close:hover { background: #e81123; color: #fff; }
+
+/* ===== Sidebar（VS Code 式：活动栏 + 内容面板） ===== */
 /* max-width 原来写死 600px，会覆盖 inline style 里设置的宽度 ——
    Resizer 就算允许拖到 700px，CSS 也会把侧边栏压回 600（拖到头却"没反应"的隐形枷锁）。
    2026-11-04：改成不设上限，由 JS 侧 sidebarMaxWidth() 统一管（窗口宽 70%，封顶 900）。 */
-.sidebar { width: var(--sidebar-width, 260px); min-width: 160px; background: var(--bg-secondary); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; height: 100%; flex-shrink: 0; }
-.sidebar-collapsed { width: 44px; background: var(--bg-secondary); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; padding-top: 12px; flex-shrink: 0; }
+/* 宽度不再挂在 .sidebar 上：活动栏固定 48px，可拖宽度由 inline style 给 .sidebar-panel */
+.sidebar { background: var(--bg-secondary); border-right: 1px solid var(--border-color); display: flex; flex-direction: row; height: 100%; flex-shrink: 0; }
+.sidebar-panel { display: flex; flex-direction: column; height: 100%; min-width: 110px; flex-shrink: 0; }
+
+/* ===== 活动栏（最左竖条：视图切换在上、工具入口沉底） ===== */
+.activity-bar {
+  width: 48px; flex-shrink: 0;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 8px 0 6px;
+  /* 与右侧内容面板的分界：同底色靠这条线撑开层次 */
+  border-right: 1px solid var(--border-color);
+}
+.activity-bar-group { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.activity-bar-bottom { margin-top: auto; }
+.activity-bar-btn {
+  width: 38px; height: 38px;
+  display: flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 8px;
+  color: var(--text-muted); cursor: pointer; position: relative;
+  transition: color 0.15s var(--ease-out), background 0.15s var(--ease-out);
+}
+.activity-bar-btn:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+/* 激活态：VS Code 同款左缘指示条 + 强调色图标 */
+.activity-bar-btn.active { color: var(--accent-color); }
+.activity-bar-btn.active::before {
+  content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px;
+  background: var(--accent-color); border-radius: 1px;
+}
+.activity-bar-sep { width: 24px; height: 1px; margin: 6px 0; background: var(--border-color); }
+
+/* ===== 右缘工具栏：镜像左侧活动栏，激活指示条贴右缘 ===== */
+.right-rail {
+  width: 44px; flex-shrink: 0;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 8px 0 6px;
+  border-left: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+.right-rail .activity-bar-btn.active::before {
+  left: auto; right: 0;
+}
 
 /* ===== Resizer (drag to resize side panels) ===== */
 .resizer {
@@ -371,9 +488,13 @@ body {
   z-index: 10;
   transition: background 0.15s ease;
 }
-.resizer:hover,
+/* hover/active 用中性灰（VS Code sash 风格）：主题强调色是纯色块，
+   长时间盯着扎眼（用户实测深色主题下蓝色分隔条刺眼） */
+.resizer:hover {
+  background: color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
 .resizer:active {
-  background: var(--accent-color);
+  background: color-mix(in srgb, var(--text-primary) 28%, transparent);
 }
 .resizer::after {
   content: '';
@@ -383,20 +504,7 @@ body {
   left: -3px;
   right: -3px;
 }
-.sidebar-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--border-color); }
-.sidebar-title { font-size: 13px; font-weight: 600; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.5px; }
-.sidebar-tabs { display: flex; padding: 0 8px; border-bottom: 1px solid var(--border-color); }
-.sidebar-tab { flex: 1; padding: 8px; text-align: center; font-size: 12px; color: var(--text-muted); cursor: pointer; border-bottom: 2px solid transparent; transition: all var(--transition); }
-.sidebar-tab:hover { color: var(--text-secondary); }
-.sidebar-tab.active { color: var(--accent-color); border-bottom-color: var(--accent-color); }
 .sidebar-search { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border-color); }
-/* 目录名按钮：可点击弹出「最近文件夹」，视觉上与原来的纯文本一致 */
-.sidebar-dir-name {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  background: transparent; border: none; padding: 2px 4px; border-radius: 6px;
-  font-size: 12px; color: var(--text-muted); text-align: left; cursor: pointer;
-}
-.sidebar-dir-name:hover { color: var(--text-primary); background: var(--bg-tertiary); }
 .sidebar-folder-menu {
   position: fixed; z-index: 1500; min-width: 240px; max-width: 320px;
   background: var(--bg-primary); border: 1px solid var(--border-color);
@@ -419,6 +527,12 @@ body {
 .sidebar-folder-menu-item.active { color: var(--accent-color); }
 .sidebar-folder-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-folder-menu-time { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+/* 完整路径（标题栏切换菜单用）：名字右侧的灰色小字，超长截断 */
+.sidebar-folder-menu-path {
+  flex-shrink: 0; max-width: 150px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: var(--text-muted);
+}
 .sidebar-folder-menu-sep { height: 1px; background: var(--border-color); margin: 4px 0; }
 /* 文件树渲染预算：目录子行超过预算时，截断列表尾部给一条「显示全部」 */
 .sidebar-tree-more {
@@ -428,11 +542,30 @@ body {
   color: var(--text-muted); font-size: 12px; cursor: pointer;
 }
 .sidebar-tree-more:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+/* 行内 ⋮ 菜单：悬停行才现身（触屏没有 hover，长按 = 右键仍可用） */
+/* 行内 ⟩/⋮ 按钮改为悬停浮层（绝对定位，不占 flex 空间）：
+   之前两个隐形按钮 + 间距在每行右侧常驻 40~70px，长名字全部提前截断，
+   用户看到的就是"名字后面一大块白"。目录行两个按钮错开（⟨在⋮左侧）。 */
+.sidebar-peek-trigger {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  right: 32px; margin: 0; z-index: 2;
+}
+.sidebar-node-menu {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  right: 8px; margin: 0; z-index: 2;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 4px;
+  color: var(--text-muted); opacity: 0; cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+.sidebar-file-item:hover .sidebar-node-menu,
+.sidebar-folder-item:hover .sidebar-node-menu,
+.sidebar-node-menu.active { opacity: 0.7; }
+.sidebar-node-menu:hover { opacity: 1 !important; background: var(--bg-tertiary); color: var(--text-primary); }
 /* ===== 子树预览浮层：目录行「⟩」点开的紧凑层级视图 ===== */
 /* 触发点：目录行尾部的小箭头，hover 行时才现身，不抢正常点击的视觉 */
 .sidebar-folder-item { position: relative; }
 .sidebar-peek-trigger {
-  margin-left: auto; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px; border-radius: 4px;
   color: var(--text-muted); opacity: 0; cursor: pointer;
@@ -516,10 +649,19 @@ body {
 .sidebar-file-item:active { transform: scale(0.98); }
 .sidebar-file-item.active { background: var(--accent-color); color: #fff; }
 .sidebar-file-item.active::before { display: none; }
-.sidebar-file-item > span,
-.sidebar-folder-item > span {
+/* 文件名列：占满剩余宽度、超长省略。
+   只认第一个 span（名字）——行内 ⋮ 和目录行的 ⟩ 也是 span 子元素，
+   若被这条 flex:1 一起拉伸，按钮会变成横占半行的大块、还钉不到行尾。 */
+.sidebar-file-item > span:first-of-type,
+.sidebar-folder-item > span:first-of-type {
   flex: 1; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap;
+}
+/* 悬停行时名字尾部渐隐：给浮层按钮让出可读性（VS Code sash 同款处理） */
+.sidebar-folder-item:hover > span:first-of-type,
+.sidebar-file-item:hover > span:first-of-type {
+  mask-image: linear-gradient(to right, #000 calc(100% - 38px), rgba(0, 0, 0, 0.3) 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 38px), rgba(0, 0, 0, 0.3) 100%);
 }
 /* 「最近打开」右侧的时间：靠右钉住，不参与名字那侧的伸缩（写在上面那条之后才能盖掉 flex:1） */
 .sidebar-file-item > .sidebar-item-meta {
@@ -662,6 +804,10 @@ body {
   color: var(--text-secondary); flex-shrink: 0;
 }
 .status-bar-section { display: flex; align-items: center; gap: 12px; }
+/* 嵌进状态栏的紧凑面包屑：去掉自己的壳（背景/边框/内距），只留内容 */
+.status-bar .breadcrumb-bar {
+  height: auto; padding: 0; background: transparent; border-bottom: none;
+}
 .status-bar-btn { display: flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--text-secondary); cursor: pointer; padding: 3px 8px; border-radius: var(--radius-sm); font-size: 12px; }
 .status-bar-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
 .status-bar-btn.active { color: #fff; background: var(--accent-color); }
@@ -713,8 +859,8 @@ body {
 /* ===== Command Palette ===== */
 .command-palette-box {
   display: flex; flex-direction: column; max-height: 70vh;
-  border-color: rgba(102, 126, 234, 0.28);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(102, 126, 234, 0.12);
+  border-color: rgba(37, 99, 235, 0.28);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(37, 99, 235, 0.12);
 }
 .command-palette-input {
   display: flex; align-items: center; gap: 10px; padding: 0 14px;
@@ -744,7 +890,7 @@ body {
 .command-chip:hover { color: var(--text-primary); border-color: var(--border-color); }
 .command-chip.active {
   color: #fff; border-color: transparent;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: var(--accent-color);
 }
 .command-chip-count { opacity: .65; font-size: 11px; font-family: var(--font-mono); }
 .command-chip-dot, .command-item-dot {
@@ -769,8 +915,8 @@ body {
 }
 .command-palette-footer span { display: inline-flex; align-items: center; gap: 4px; }
 .command-palette-box .modal-list-item.selected {
-  background: linear-gradient(135deg, rgba(102, 126, 234, 0.22) 0%, rgba(118, 75, 162, 0.22) 100%);
-  box-shadow: inset 2px 0 0 #667eea;
+  background: var(--accent-soft-strong);
+  box-shadow: inset 2px 0 0 var(--accent-color);
 }
 .command-palette-box .modal-list-item.selected .modal-list-item-category,
 .command-palette-box .modal-list-item.selected .modal-list-item-shortcut { color: var(--text-primary); opacity: .8; }
@@ -848,7 +994,7 @@ body {
 .title-input {
   padding: 16px 48px 8px; border: none; font-size: 26px; font-weight: 700;
   background: transparent; color: var(--text-primary); outline: none;
-  max-width: 820px; margin: 0; width: 100%;
+  max-width: 820px; margin: 0 auto; width: 100%;
   text-align: left;
 }
 /* 宽屏模式：title 撑满 */
@@ -860,6 +1006,15 @@ body {
 
 /* ===== Editor Container ===== */
 .editor-container { flex: 1; display: flex; flex-direction: column; background: var(--bg-primary); height: 100%; overflow: hidden; }
+/* 格式栏悬停/聚焦编辑区才现身：不常驻占着一行（位置不回流，只淡入） */
+.editor-container > .toolbar {
+  opacity: 0;
+  transition: opacity 0.15s var(--ease-out);
+}
+.editor-container:hover > .toolbar,
+.editor-container:focus-within > .toolbar {
+  opacity: 1;
+}
 .editor-scroll { flex: 1; overflow-y: auto; }
 .editor-content { flex: 1; }
 
@@ -1003,7 +1158,7 @@ body {
   background: #6b7280;
 }
 .legend-dot.current {
-  background: #4f46e5;
+  background: var(--accent-color);
 }
 
 /* ===== Context Menu ===== */
@@ -1126,19 +1281,6 @@ body {
 .tag-chip:hover .tag-count,
 .tag-chip.active .tag-count {
   background: rgba(255,255,255,0.25);
-}
-
-/* ===== Sidebar footer (quick actions) ===== */
-.sidebar-footer {
-  display: flex;
-  gap: 4px;
-  padding: 8px;
-  border-top: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-}
-.sidebar-footer .toolbar-btn {
-  flex: 1;
-  height: 32px;
 }
 
 /* ===== Backlinks Panel ===== */
@@ -1541,7 +1683,7 @@ body {
 .app-dialog-input:focus {
   outline: none;
   border-color: var(--accent-color);
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
 }
 .app-dialog-error {
   margin: 8px 0 0;
@@ -2245,6 +2387,32 @@ body {
 .breadcrumb-segment.breadcrumb-heading:hover {
   background: var(--bg-tertiary);
 }
+/* 标题下拉：此前这两个类完全没有样式——菜单以 flex 子项平铺在面包屑行里，
+   整篇文档的标题挤成一行胶囊，看起来像一排乱码。fixed 定位 + JS 传坐标：
+   面包屑两层 overflow:hidden 会裁掉 absolute 子元素 */
+.breadcrumb-headings-menu { position: relative; display: inline-flex; }
+.breadcrumb-headings-dropdown {
+  position: fixed;
+  z-index: 1500;
+  width: 360px; max-width: calc(100vw - 16px);
+  max-height: 60vh; overflow: auto;
+  display: flex; flex-direction: column; gap: 1px;
+  background: var(--bg-primary); border: 1px solid var(--border-color);
+  border-radius: 10px; box-shadow: var(--shadow-lg); padding: 6px;
+  animation: appDialogIn 0.12s ease-out;
+}
+.breadcrumb-headings-item {
+  display: block; width: 100%; text-align: left;
+  padding: 5px 10px; border: none; border-radius: 6px;
+  background: none; font: inherit; font-size: 12.5px;
+  color: var(--text-primary); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.breadcrumb-headings-item:hover { background: var(--bg-tertiary); }
+.breadcrumb-headings-item.active {
+  background: var(--accent-soft-strong);
+  color: var(--accent-text-soft);
+}
 .breadcrumb-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2412,7 +2580,15 @@ body {
   cursor: pointer;
   flex-shrink: 0;
   padding: 0;
+  /* 悬停才现身：常驻 × 把每个标签右侧都堵着一格。
+     align-self 顶到文字顶部而不是行居中/底部（38px 行高，文字行高 16 → 10px）。 */
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  align-self: flex-start;
+  margin-top: 10px;
 }
+.tab-item:hover .tab-close,
+.tab-item:focus-within .tab-close { opacity: 1; }
 .tab-close:hover {
   background: var(--bg-tertiary);
   color: var(--text-primary);
@@ -2466,21 +2642,11 @@ body {
 
 /* ========== 响应式布局 ========== */
 
-/* 窄屏幕（< 900px）：侧边栏自动折叠，minimap 隐藏 */
+/* 窄屏幕（< 900px）：minimap 隐藏，分屏改为纵向堆叠。
+   侧栏不再做抽屉：桌面应用最小窗宽 700 / 默认 900，恰好整个区间都命中这个断点，
+   侧栏若 fixed 滑出，Resizer（z-index 10）会被抽屉（z-index 100）盖住——
+   分隔条看得见却永远抓不到，"拖不动"就是这么来的。占位侧栏 + 可拖分隔条才是桌面正解。 */
 @media (max-width: 900px) {
-  .sidebar {
-    position: fixed;
-    left: -260px;
-    z-index: 100;
-    transition: left var(--transition);
-    box-shadow: var(--shadow-lg);
-  }
-  .sidebar.open {
-    left: 0;
-  }
-  .sidebar-collapsed {
-    width: 40px;
-  }
   .minimap-container {
     display: none;
   }
@@ -2768,12 +2934,12 @@ body {
   width: 96px;
   height: 96px;
   border-radius: 24px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, var(--accent-color) 0%, var(--accent-hover) 100%);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 48px;
-  box-shadow: 0 8px 24px rgba(102, 126, 234, 0.35), 0 4px 12px rgba(118, 75, 162, 0.25);
+  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.28), 0 4px 12px rgba(29, 78, 216, 0.2);
   animation: logoFloat 3s ease-in-out infinite;
 }
 @keyframes logoFloat {
@@ -2784,7 +2950,7 @@ body {
   margin: 0;
   font-size: 36px;
   font-weight: 700;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, var(--accent-color) 0%, var(--accent-hover) 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
@@ -2817,7 +2983,7 @@ body {
   gap: 8px;
 }
 .section-title {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, var(--accent-color) 0%, var(--accent-hover) 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
@@ -2844,7 +3010,7 @@ body {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(135deg, rgba(102, 126, 234, 0.1) 0%, rgba(118, 75, 162, 0.1) 100%);
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.1) 0%, rgba(29, 78, 216, 0.1) 100%);
   opacity: 0;
   transition: opacity 0.2s ease;
 }
@@ -3367,48 +3533,6 @@ textarea:focus-visible {
   background: var(--bg-secondary);
   border-right: 1px solid var(--border-subtle);
 }
-.sidebar-header {
-  padding: 14px 16px 10px;
-  border-bottom: none;
-}
-.sidebar-title {
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-/* 视图切换：从「四个描边方块」改成一段式分段控件 */
-.sidebar-tabs {
-  display: flex;
-  gap: 2px;
-  margin: 0 10px 8px;
-  padding: 3px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
-}
-.sidebar-tab {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 7px 0;
-  border: none;
-  border-bottom: none;
-  border-radius: var(--radius-sm);
-  background: transparent; /* 原生 button 默认白底，深色主题下会亮成一块 */
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: color 0.15s var(--ease-out), background 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
-}
-.sidebar-tab:hover { color: var(--text-secondary); background: transparent; }
-.sidebar-tab.active {
-  color: var(--accent-color);
-  background: var(--bg-primary);
-  box-shadow: var(--shadow-xs);
-}
 
 .sidebar-search {
   margin: 0 10px 8px;
@@ -3423,7 +3547,9 @@ textarea:focus-visible {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.sidebar-file-list { padding: 2px 10px 12px; }
+/* 左内边距从 10 收到 4：活动栏分隔条与树内容之间原来隔着 22~42px 死空间，
+   被读成一条"缝"。文件夹行/文件行的缩进节奏（图标对齐文件夹文字）不动。 */
+.sidebar-file-list { padding: 2px 10px 12px 4px; }
 .sidebar-file-item,
 .sidebar-folder-item {
   padding: 6px 10px;
@@ -3952,3 +4078,44 @@ textarea:focus-visible {
 .graph-actions-dismiss:hover {
   color: var(--text-primary);
 }
+
+/* ---------- 文件树头部工具条（openidea 同款：项目 ▾ + 全部折叠 / 全部展开） ---------- */
+.sidebar-tree-tools {
+  display: flex; align-items: center; gap: 2px;
+  padding: 6px 8px 4px;
+  flex-shrink: 0;
+}
+.sidebar-tree-tools-title {
+  flex: 1; min-width: 0;
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sidebar-tree-tool-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; flex-shrink: 0;
+  border: none; border-radius: 5px;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.sidebar-tree-tool-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+.sidebar-tree-tool-btn:disabled { opacity: 0.35; cursor: default; }
+
+/* ---------- 固定标签（openidea 同款：钉在最前，无关闭按钮） ---------- */
+.tab-item.pinned { font-style: normal; }
+.tab-item.pinned .tab-pin-icon { opacity: 0.75; }
+/* 右键菜单项带图标：icon + 文字左对齐（菜单挂在 tabs-bar 下，不是 tab-item 的子节点） */
+.tab-context-menu .tab-context-item {
+  display: flex; align-items: center; gap: 8px;
+}
+.toolbar-btn.active {
+  background: var(--accent-soft-strong);
+  color: var(--accent-color);
+}
+
+/* 代码查看器软换行：开启后长行折行，行内代码区不再撑宽整页 */
+.code-viewer-pre.wrap .code-viewer-line { white-space: pre-wrap; }
+.code-viewer-pre.wrap .code-viewer-code { word-break: break-word; overflow-wrap: anywhere; }

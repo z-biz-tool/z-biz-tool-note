@@ -1,9 +1,10 @@
 import React from 'react';
 import { Sun, Moon, Save, Clock, Eye, AlignCenter, FileCode, Maximize2, Minimize2, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
-import type { ThemeName, NoteStats } from '../types';
+import type { ThemeName, NoteStats, HeadingItem } from '../types';
 import { themeLabel } from '../lib/themes';
 import { modKeys } from '../lib/modifier';
 import { useI18n } from '../lib/i18n';
+import { Breadcrumb } from './Breadcrumb';
 
 interface StatusBarProps {
   theme: ThemeName;
@@ -20,6 +21,12 @@ interface StatusBarProps {
   onToggleFocusMode: () => void;
   onToggleTypewriterMode: () => void;
   onToggleDocumentWide: () => void;
+  /** 面包屑（紧凑模式，嵌在状态栏左段）：头部不再单独占一行 */
+  filePath?: string;
+  noteTitle?: string;
+  headings?: HeadingItem[];
+  activeHeadingId?: string | null;
+  onHeadingClick?: (pos: number) => void;
 }
 
 export const StatusBar = React.memo(({
@@ -37,6 +44,11 @@ export const StatusBar = React.memo(({
   onToggleFocusMode,
   onToggleTypewriterMode,
   onToggleDocumentWide,
+  filePath,
+  noteTitle,
+  headings,
+  activeHeadingId,
+  onHeadingClick,
 }: StatusBarProps) => {
   const { t, lang } = useI18n();
   // 格式化保存时间：显示 "已保存 HH:MM"
@@ -95,6 +107,17 @@ export const StatusBar = React.memo(({
   return (
     <div className="status-bar" role="status" aria-live="polite">
       <div className="status-bar-section">
+        {/* 面包屑住进状态栏左段（用户指定）：标题 + # 标题下拉，头部腾出一整行 */}
+        {noteTitle && onHeadingClick && (
+          <Breadcrumb
+            compact
+            filePath={filePath || ''}
+            noteTitle={noteTitle}
+            headings={headings || []}
+            activeHeadingId={activeHeadingId ?? null}
+            onHeadingClick={onHeadingClick}
+          />
+        )}
         {renderSaveIndicator()}
       </div>
 

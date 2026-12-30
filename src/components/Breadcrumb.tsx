@@ -8,6 +8,8 @@ interface BreadcrumbProps {
   headings: HeadingItem[];      // 当前笔记的所有标题
   activeHeadingId: string | null; // 当前光标所在标题 id
   onHeadingClick: (pos: number) => void; // 点击标题段时跳转
+  /** 紧凑模式（状态栏用）：不显示文件夹层级段，只留标题 + # 标题下拉 */
+  compact?: boolean;
 }
 
 // 顶部面包屑：[文件夹] / [子文件夹] / [笔记标题] / [当前 # 标题]
@@ -18,6 +20,7 @@ export const Breadcrumb = React.memo(({
   headings,
   activeHeadingId,
   onHeadingClick,
+  compact = false,
 }: BreadcrumbProps) => {
   const [showAllHeadings, setShowAllHeadings] = useState(false);
   const breadcrumbRef = useRef<HTMLDivElement>(null);
@@ -34,7 +37,21 @@ export const Breadcrumb = React.memo(({
     
   // 显示所有标题的下拉菜单
   const [showHeadingsMenu, setShowHeadingsMenu] = useState(false);
+  // 下拉用 fixed 定位：面包屑两层 overflow:hidden 会裁掉 absolute 子元素，
+  // 之前菜单没有任何定位样式，整篇文档的标题以 flex 子项平铺成一行
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const toggleHeadingsMenu = () => {
+    if (!showHeadingsMenu && menuRef.current) {
+      const r = menuRef.current.getBoundingClientRect();
+      setMenuPos({
+        top: r.bottom + 6,
+        left: Math.max(8, Math.min(r.left, window.innerWidth - 392)),
+      });
+    }
+    setShowHeadingsMenu(!showHeadingsMenu);
+  };
   
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -55,7 +72,7 @@ export const Breadcrumb = React.memo(({
           <span className="breadcrumb-segment muted">未打开文件</span>
         ) : (
           <>
-            {segments.map((seg, i) => (
+            {!compact && segments.map((seg, i) => (
               <span className="breadcrumb-segment muted" key={`folder-${i}-${seg}`} title={seg}>
                 <span className="breadcrumb-text">{seg}</span>
                 <ChevronRight size={12} className="breadcrumb-sep" />
@@ -72,7 +89,7 @@ export const Breadcrumb = React.memo(({
               <div className="breadcrumb-headings-menu" ref={menuRef}>
                 <button
                   className={`breadcrumb-segment breadcrumb-heading ${showHeadingsMenu ? 'active' : ''}`}
-                  onClick={() => setShowHeadingsMenu(!showHeadingsMenu)}
+                  onClick={toggleHeadingsMenu}
                   title={activeHeading ? `跳转到: ${activeHeading.text}` : '选择标题'}
                 >
                   {activeHeading ? (
@@ -84,8 +101,12 @@ export const Breadcrumb = React.memo(({
                     <Maximize2 size={12} />
                   )}
                 </button>
-                {showHeadingsMenu && (
-                  <div className="breadcrumb-headings-dropdown" onClick={(e) => e.stopPropagation()}>
+                {showHeadingsMenu && menuPos && (
+                  <div
+                    className="breadcrumb-headings-dropdown"
+                    style={{ top: menuPos.top, left: menuPos.left }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     {headings.map((heading) => (
                       <button
                         key={heading.id}

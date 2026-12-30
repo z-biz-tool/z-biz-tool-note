@@ -19,6 +19,7 @@ import { BinaryViewer } from './components/Viewers/BinaryViewer';
 import type { FileKind } from './lib/fileTypes';
 import { isMarkdownPath, displayName } from './lib/fileTypes';
 import { disambiguateTabTitles } from './lib/tabTitles';
+import { orderPinnedFirst, remapTabPins } from './lib/tabPins';
 import { recordRecentFile } from './lib/recentFiles';
 import { recordRecentFolder } from './lib/recentFolders';
 import { parseWikiLinkTarget } from './lib/WikiLinkExtension';
@@ -31,14 +32,19 @@ import { QuickSwitcher } from './components/QuickSwitcher';
 import { CommandPalette } from './components/CommandPalette';
 import { QuickInsert } from './components/QuickInsert';
 import { MeetingMinutesDialog } from './components/MeetingMinutesDialog';
-import { Breadcrumb } from './components/Breadcrumb';
 import { TabsBar } from './components/TabsBar';
 import { Welcome } from './components/Welcome';
 import ErrorBoundary from './components/ErrorBoundary';
 import { useI18n } from './lib/i18n';
 import { Resizer } from './components/Resizer';
+import { TitleBar } from './components/TitleBar';
+import { RightRail } from './components/RightRail';
+import { type AppMenuGroup, type AppMenuItem } from './components/AppMenu';
+import { modKeys } from './lib/modifier';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { PanelHeader } from './components/PanelHeader';
-import { ListTree, Link2, Sparkles, Network, FileText, ScanSearch } from 'lucide-react';
+import { ListTree, Link2, Sparkles, Network, FileText, ScanSearch, FilePlus, FolderOpen, Save, SaveAll, FileDown, FileCode, Calendar, Mic, History, Undo2, Redo2, Scissors, Copy, ClipboardPaste, Frame, PanelLeft, Code, Palette, Command as CommandIcon, BookOpen, HelpCircle, Settings2, ChevronLeft, ChevronRight, Minus, X, Search, Eye, AlignCenter, Maximize2 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { Note, ThemeName, EditorMode, HeadingItem, Command, GraphNode, GraphLink, AIConfig, AIMessage, Template, Tag, Backlink, Config } from './types';
 import type { AIAction } from './components/AIPanel';
 
@@ -156,6 +162,9 @@ const App = () => {
   const [openTabs, setOpenTabs] = useState<Note[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [splitNote, setSplitNote] = useState<Note | null>(null);
+  // 固定标签（openidea 同款）：固定后钉在最前、藏掉关闭按钮，
+  // 关闭其他/关闭右侧/关闭全部都绕开它们。按 id（=路径）存，改名跟着走。
+  const [pinnedTabs, setPinnedTabs] = useState<Set<string>>(new Set());
   const currentNote = openTabs.find(t => t.id === activeTabId) || null;
 
   // 标题跟随当前笔记：多标签应用里"窗口标题永远是仓库名"等于没有信息。
@@ -200,6 +209,17 @@ const App = () => {
   // 本地暂存（WAL）里待恢复的条目；保存失败或异常退出后在此露出恢复入口
   const [walEntries, setWalEntries] = useState<WalEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // 加载覆盖层延迟出现：白底全遮罩只要闪现一帧就是肉眼可见的"闪一下"，
+  // 而本地盘读一篇笔记通常 <100ms。只有真等了 250ms 还没读完才值得转圈。
+  const [loadingOverlayVisible, setLoadingOverlayVisible] = useState(false);
+  useEffect(() => {
+    if (!isLoading) {
+      setLoadingOverlayVisible(false);
+      return;
+    }
+    const t = window.setTimeout(() => setLoadingOverlayVisible(true), 250);
+    return () => window.clearTimeout(t);
+  }, [isLoading]);
   // 知识图谱索引：路径 -> { 标题, 首标签, [[双链]] 原始目标 }。
   // 全量重建（refreshKnowledgeIndex）与单篇增量（note-updated 事件）都只写这份索引，
   // 图谱的节点/边由下方 useMemo 派生（解析标题 → 路径，未解析目标变幽灵节点），
@@ -212,6 +232,15 @@ const App = () => {
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
   const [showBacklinks, setShowBacklinks] = useState(false);
+  // 元数据行（标签/别名）：默认收起 —— 头部四行压成三行的空间就是它换的；
+  // 右缘工具栏 # 按钮随时展开（记忆住上次选择，不跟主题/面板状态走）
+  const [metaOpen, setMetaOpen] = useState(() => localStorage.getItem('metaOpen') === '1');
+  const toggleMetaOpen = useCallback(() => {
+    setMetaOpen(prev => {
+      localStorage.setItem('metaOpen', prev ? '0' : '1');
+      return !prev;
+    });
+  }, []);
   const [currentDir, setCurrentDir] = useState<string>('');
 
   // AI state
@@ -288,7 +317,7 @@ const App = () => {
   const splitScrollRef = useRef<HTMLElement>(null);
 
   // 用于避免防抖回调中的过期闭包问题（声明，在对应函数定义后赋值）
-  const handleSaveRef = useRef<() => void>(() => {});
+  const handleSaveRef = useRef<(opts?: { auto?: boolean }) => void>(() => {});
   const handleSaveSplitRef = useRef<() => void>(() => {});
   // 失焦/定时扫的"全量 flush"入口：监听器只挂一次，靠这两个 ref 拿到最新的保存函数
   const flushAllDirtyRef = useRef<(() => Promise<void>) | null>(null);
@@ -299,6 +328,8 @@ const App = () => {
   activeTabIdRef.current = activeTabId;
   const splitNoteRef = useRef(splitNote);
   splitNoteRef.current = splitNote;
+  const pinnedTabsRef = useRef(pinnedTabs);
+  pinnedTabsRef.current = pinnedTabs;
   const currentDirRef = useRef(currentDir);
   currentDirRef.current = currentDir;
 
@@ -385,6 +416,7 @@ const App = () => {
 
   const closeTab = useCallback(async (id: string) => {
     const tab = openTabsRef.current.find(t => t.id === id);
+    if (pinnedTabsRef.current.has(id)) return; // 固定的标签关不掉，得先取消固定
     if (tab?.isDirty) {
       const ok = await confirmDialog({
         title: '关闭未保存的标签',
@@ -411,9 +443,10 @@ const App = () => {
     setSplitNote(prev => (prev && prev.id === id ? null : prev));
   }, [rememberClosedTabs]);
 
-  // 关闭其他标签（保留指定标签）
+  // 关闭其他标签（保留指定标签；固定标签不关）
   const closeOtherTabs = useCallback(async (keepId: string) => {
-    const dirtyTabs = openTabsRef.current.filter(t => t.id !== keepId && t.isDirty);
+    const pinned = pinnedTabsRef.current;
+    const dirtyTabs = openTabsRef.current.filter(t => t.id !== keepId && !pinned.has(t.id) && t.isDirty);
     if (dirtyTabs.length > 0) {
       const ok = await confirmDialog({
         title: '关闭其他标签',
@@ -423,20 +456,22 @@ const App = () => {
       });
       if (!ok) return;
     }
-    rememberClosedTabs(openTabsRef.current.filter(t => t.id !== keepId));
-    setOpenTabs(prev => prev.filter(t => t.id === keepId));
+    const closing = openTabsRef.current.filter(t => t.id !== keepId && !pinned.has(t.id));
+    rememberClosedTabs(closing);
+    setOpenTabs(prev => prev.filter(t => t.id === keepId || pinned.has(t.id)));
     setActiveTabId(keepId);
-    setSplitNote(null);
+    setSplitNote(prev => (prev && (prev.id === keepId || pinned.has(prev.id)) ? prev : null));
   }, []);
 
-  // 关闭右侧标签
+  // 关闭右侧标签（固定标签不关，关掉的从右侧算起）
   const closeTabsToRight = useCallback(async (tabId: string) => {
     // 确认必须在 setState 之外做：更新函数在 StrictMode 下会跑两遍，
     // 原先把 confirm 写在里面，关一次右侧标签要弹两次
     const tabs = openTabsRef.current;
+    const pinned = pinnedTabsRef.current;
     const idx = tabs.findIndex(t => t.id === tabId);
     if (idx < 0) return;
-    const closing = tabs.slice(idx + 1);
+    const closing = tabs.slice(idx + 1).filter(t => !pinned.has(t.id));
     if (closing.length === 0) return;
     const dirtyCount = closing.filter(t => t.isDirty).length;
     if (dirtyCount > 0) {
@@ -449,10 +484,9 @@ const App = () => {
       if (!ok) return;
     }
     rememberClosedTabs(closing);
+    const closingIds = new Set(closing.map(t => t.id));
     setOpenTabs(prev => {
-      const at = prev.findIndex(t => t.id === tabId);
-      if (at < 0) return prev;
-      const kept = prev.slice(0, at + 1);
+      const kept = prev.filter(t => !closingIds.has(t.id));
       // 如果活跃标签在关闭范围内，切换到最后一个保留的标签
       const currentActiveId = activeTabIdRef.current;
       if (!kept.some(t => t.id === currentActiveId)) {
@@ -465,6 +499,41 @@ const App = () => {
       }
       return kept;
     });
+  }, []);
+
+  // 关闭全部标签（固定标签保留）
+  const closeAllTabs = useCallback(async () => {
+    const pinned = pinnedTabsRef.current;
+    const closing = openTabsRef.current.filter(t => !pinned.has(t.id));
+    if (closing.length === 0) return;
+    const dirtyCount = closing.filter(t => t.isDirty).length;
+    if (dirtyCount > 0) {
+      const ok = await confirmDialog({
+        title: '关闭全部标签',
+        message: `${dirtyCount} 个标签有未保存的更改，关闭后这些改动会丢失。`,
+        confirmText: '丢弃并关闭',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    rememberClosedTabs(closing);
+    const kept = openTabsRef.current.filter(t => pinned.has(t.id));
+    setOpenTabs(kept);
+    const active = activeTabIdRef.current;
+    if (!kept.some(t => t.id === active)) {
+      setActiveTabId(kept.length ? kept[kept.length - 1].id : null);
+    }
+    setSplitNote(prev => (prev && pinned.has(prev.id) ? prev : null));
+  }, [rememberClosedTabs]);
+
+  // 固定/取消固定：fixed = true 时钉住，false 解除；固定后立即挪到最前
+  const togglePinTab = useCallback((id: string, fixed: boolean) => {
+    const next = new Set(pinnedTabsRef.current);
+    if (fixed) next.add(id); else next.delete(id);
+    pinnedTabsRef.current = next;
+    setPinnedTabs(next);
+    // 固定后立即挪到最前（保持其余相对顺序）
+    if (fixed) setOpenTabs(prev => orderPinnedFirst(prev, next));
   }, []);
 
   // 切换标签（方向 -1 = 上一个，1 = 下一个）
@@ -494,9 +563,11 @@ const App = () => {
     if (note) setSplitNote(note);
   }, [openTabs]);
 
-  // 拖拽排序标签
+  // 拖拽排序标签（固定区不重排：固定标签只会在前面自成一段）
   const reorderTabs = useCallback((fromIndex: number, toIndex: number) => {
     setOpenTabs(prev => {
+      const pinned = pinnedTabsRef.current;
+      if (pinned.has(prev[fromIndex]?.id) || pinned.has(prev[toIndex]?.id)) return prev;
       const next = [...prev];
       const [moved] = next.splice(fromIndex, 1);
       next.splice(toIndex, 0, moved);
@@ -696,6 +767,12 @@ const App = () => {
     const active = activeTabIdRef.current;
     const nextActive = reroot(active ?? undefined);
     if (nextActive && active && nextActive !== active) setActiveTabId(nextActive);
+    // 固定集合按路径存：改名/移动目录后钉住的 id 也得跟着走
+    setPinnedTabs(prev => {
+      const next = remapTabPins(prev, id => reroot(id) ?? null);
+      pinnedTabsRef.current = next;
+      return next;
+    });
     refreshFileTree();
     refreshNoteIndex();
   }, [refreshFileTree, refreshNoteIndex]);
@@ -821,6 +898,14 @@ const App = () => {
     if (gone.size === 0) return false;
     const remaining = openTabsRef.current.filter(t => !gone.has(t.id));
     setOpenTabs(remaining);
+    // 被删的标签若钉过，钉也一起摘掉（否则固定集合里留着永远匹配不到的幽灵 id）
+    setPinnedTabs(prev => {
+      if (![...gone].some(id => prev.has(id))) return prev;
+      const next = new Set(prev);
+      gone.forEach(id => next.delete(id));
+      pinnedTabsRef.current = next;
+      return next;
+    });
     const active = activeTabIdRef.current;
     if (active && gone.has(active)) {
       setActiveTabId(remaining.length ? remaining[remaining.length - 1].id : null);
@@ -1161,7 +1246,7 @@ const App = () => {
     try {
       // 通用打开:按文件类型路由,生成对应 Note
       const { kindOf, mimeOf, isEditable } = await import('./lib/fileTypes');
-      const kind = kindOf(filePath);
+      let kind = kindOf(filePath);
       const title = displayName(filePath);
       const mime = mimeOf(filePath);
 
@@ -1188,16 +1273,25 @@ const App = () => {
           return;
         }
       } else {
-        // 二进制：小文件拿 base64 拼 dataUrl，超过 5MB 的媒体类桥层改吐 asset:// 直链（streamed）。
-        // 只认 base64 的话，大视频/大图点开就是「无法打开 xxx：文件读取失败」——而那批恰恰最需要预览。
-        const result = await readFileBinary(filePath);
-        if (result.streamed && result.assetUrl) {
-          dataUrl = result.assetUrl;
-        } else if (result.success && result.base64) {
-          dataUrl = `data:${mime};base64,${result.base64}`;
+        // 未识别类型先按文本试：read_to_string 遇到真二进制会直接失败 ——
+        // "所有文件点开都有下文"：文本型未知文件（Makefile/.gitignore/脚本…）
+        // 落进代码查看器，真二进制才走二进制查看器。
+        const text = await readFile(filePath);
+        if (text.success && typeof text.content === 'string') {
+          content = text.content;
+          kind = 'code';
         } else {
-          fail(result.error || '文件读取失败');
-          return;
+          // 二进制：小文件拿 base64 拼 dataUrl，超过 5MB 的媒体类桥层改吐 asset:// 直链（streamed）。
+          // 只认 base64 的话，大视频/大图点开就是「无法打开 xxx：文件读取失败」——而那批恰恰最需要预览。
+          const result = await readFileBinary(filePath);
+          if (result.streamed && result.assetUrl) {
+            dataUrl = result.assetUrl;
+          } else if (result.success && result.base64) {
+            dataUrl = `data:${mime};base64,${result.base64}`;
+          } else {
+            fail(text.error || result.error || '文件读取失败');
+            return;
+          }
         }
       }
 
@@ -1379,7 +1473,7 @@ const App = () => {
     // 元数据卡片读的是**这一格里那篇笔记**：早前它复用一份只跟 currentNote 走的 state，
     // 分屏右窗顶着的其实是左边那篇的标签卡。
     // 标签写回只换 `tags:` 那几行，正文一字节不动，所以编辑器不会因为改标签被重载（光标不丢）。
-    const fmElement = kind === 'markdown' ? (
+    const fmElement = kind === 'markdown' && metaOpen ? (
       <FrontmatterMeta
         meta={parseFrontmatter(note.content).data}
         editable
@@ -1467,7 +1561,7 @@ const App = () => {
       case 'audio':
         return <AudioPlayer filePath={fp} dataUrl={dataUrl || ''} mime={mime} />;
       case 'code':
-        return <CodeViewer filePath={fp} content={note.content} />;
+        return <CodeViewer filePath={fp} content={note.content} theme={theme} />;
       case 'csv':
         return <CsvViewer filePath={fp} content={note.content} />;
       case 'pdf':
@@ -1580,10 +1674,17 @@ const App = () => {
     }
   }, [showSaveDialog, showToast, syncMtime, saveFeedback, refreshWal]);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (opts?: { auto?: boolean }) => {
     const note = openTabsRef.current.find(t => t.id === activeTabIdRef.current);
     if (!note?.isDirty) return;
-    if (!note.filePath) return handleSaveAs();
+    if (!note.filePath) {
+      // 自动保存（2s 防抖 / 5s 兜底扫描 / 失焦 / 切后台）绝不弹对话框：
+      // 未命名笔记是内存态便签，自动路径对它无事可做，静默跳过。
+      // 只有显式保存（⌘S / 菜单 / 工具栏）才走「另存为」问路径——
+      // 否则碰一个字 2 秒后就蹦一个模态框，用户完全不知道自己做了什么。
+      if (opts?.auto) return;
+      return handleSaveAs();
+    }
     saveFeedback(note, 'saving');
     let saved: Note | null;
     try {
@@ -1638,7 +1739,7 @@ const App = () => {
   const handleContentChange = useCallback((content: string) => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     updateActiveTab({ content, isDirty: true });
-    debounceTimer.current = setTimeout(() => handleSaveRef.current(), 2000);
+    debounceTimer.current = setTimeout(() => handleSaveRef.current({ auto: true }), 2000);
   }, [updateActiveTab]);
 
   const handleTitleChange = useCallback((title: string) => {
@@ -1688,7 +1789,7 @@ const App = () => {
     flushingRef.current = true;
     try {
       // 当前标签与分屏交给各自的保存函数：状态栏、备份节流、toast 都在那边
-      await handleSaveRef.current?.();
+      await handleSaveRef.current?.({ auto: true });
       await handleSaveSplitRef.current?.();
       const activeId = activeTabIdRef.current;
       const pending = openTabsRef.current.filter(t => t.isDirty && t.filePath && t.id !== activeId);
@@ -1943,13 +2044,15 @@ const App = () => {
     { id: 'toggle-focus', title: '切换专注模式', category: '视图', action: () => setFocusMode(prev => !prev) },
     { id: 'toggle-typewriter', title: '切换打字机模式', category: '视图', action: () => setTypewriterMode(prev => !prev) },
     { id: 'toggle-sidebar', title: '切换侧边栏', shortcut: 'Cmd+B', category: '视图', action: () => setSidebarOpen(prev => !prev) },
-    { id: 'reopen-tab', title: '恢复最近关闭的标签', shortcut: 'Cmd+Shift+T', category: '标签', action: () => { void handleReopenTab(); } },
     { id: 'toggle-outline', title: '切换大纲', category: '视图', action: () => setOutlineOpen(prev => !prev) },
     { id: 'toggle-graph', title: '切换知识图谱', shortcut: 'Cmd+Shift+G', category: '视图', action: () => setShowKnowledgeGraph(prev => !prev) },
     { id: 'toggle-backlinks', title: '切换反向链接', category: '视图', action: () => setShowBacklinks(prev => !prev) },
     { id: 'toggle-split', title: '切换分屏', shortcut: 'Cmd+\\', category: '视图', action: toggleSplit },
     { id: 'cycle-theme', title: '切换主题', category: '视图', action: cycleTheme },
     { id: 'close-tab', title: '关闭标签页', shortcut: 'Cmd+W', category: '视图', action: () => { if (activeTabIdRef.current) closeTab(activeTabIdRef.current); } },
+    { id: 'close-all-tabs', title: '关闭全部标签页', category: '标签', action: () => { void closeAllTabs(); } },
+    { id: 'reopen-tab', title: '恢复最近关闭的标签', shortcut: 'Cmd+Shift+T', category: '标签', action: () => { void handleReopenTab(); } },
+    { id: 'toggle-pin-tab', title: '固定 / 取消固定当前标签页', category: '标签', action: () => { if (activeTabIdRef.current) togglePinTab(activeTabIdRef.current, !pinnedTabsRef.current.has(activeTabIdRef.current)); } },
     { id: 'next-tab', title: '下一个标签页', shortcut: 'Cmd+Shift+]', category: '视图', action: () => switchTab(1) },
     { id: 'prev-tab', title: '上一个标签页', shortcut: 'Cmd+Shift+[', category: '视图', action: () => switchTab(-1) },
     { id: 'toggle-ai', title: '切换 AI 助手', shortcut: 'Cmd+J', category: 'AI', action: () => setShowAIPanel(prev => !prev) },
@@ -1958,7 +2061,115 @@ const App = () => {
     { id: 'quick-switch', title: '快速切换文件', shortcut: 'Cmd+P', category: '跳转', action: () => setShowQuickSwitcher(true) },
     { id: 'open-settings', title: '打开设置', shortcut: 'Cmd+,', category: '设置', action: () => setShowSettings(true) },
     { id: 'welcome-guide', title: '打开新手引导', category: '设置', action: openWelcomeGuide },
-  ], [handleNewNote, handleSave, handleSaveAs, handleCreateDaily, handleOpenFolderDialog, handleExportHtml, handleExportPdf, cycleTheme, closeTab, switchTab, toggleSplit, openWelcomeGuide]);
+  ], [handleNewNote, handleSave, handleSaveAs, handleCreateDaily, handleOpenFolderDialog, handleExportHtml, handleExportPdf, cycleTheme, closeTab, switchTab, toggleSplit, openWelcomeGuide, closeAllTabs, togglePinTab, handleReopenTab]);
+
+  // ☰ 应用菜单（openidea 风格一屏平铺）：条目与命令面板同源（commands），
+  // 编辑预定义/窗口/关于等系统项单独补。原生菜单仍挂在窗口上只为驱动快捷键。
+  const appMenuGroups = useMemo<AppMenuGroup[]>(() => {
+    const byId = new Map(commands.map(c => [c.id, c]));
+    const cmd = (id: string, icon: LucideIcon): AppMenuItem => {
+      const c = byId.get(id);
+      return {
+        id,
+        label: c?.title ?? id,
+        shortcut: c?.shortcut ? modKeys(c.shortcut) : undefined,
+        icon,
+        action: c?.action ?? (() => {}),
+      };
+    };
+    const sep = (id: string): AppMenuItem => ({ id, label: '', sep: true, action: () => {} });
+    // 编辑预定义项：WebView 原生撤销/剪贴板（内容可编辑时生效，只读查看器里自然无操作）
+    const exec = (id: string, execId: string, label: string, icon: LucideIcon): AppMenuItem => ({
+      id,
+      label,
+      icon,
+      action: () => {
+        document.execCommand(execId);
+      },
+    });
+    const sys = (id: string, label: string, icon: LucideIcon | undefined, action: () => void): AppMenuItem => ({ id, label, icon, action });
+
+    return [
+      {
+        label: '文件',
+        items: [
+          cmd('new-note', FilePlus),
+          cmd('open-folder', FolderOpen),
+          sep('f1'),
+          cmd('save', Save),
+          cmd('save-as', SaveAll),
+          sep('f2'),
+          cmd('export-html', FileCode),
+          cmd('export-pdf', FileDown),
+          sep('f3'),
+          cmd('daily-note', Calendar),
+          cmd('meeting-minutes', Mic),
+          cmd('version-history', History),
+          sep('f4'),
+          cmd('close-tab', X),
+        ],
+      },
+      {
+        label: '编辑',
+        items: [
+          exec('undo', 'undo', '撤销', Undo2),
+          exec('redo', 'redo', '重做', Redo2),
+          sep('e1'),
+          exec('cut', 'cut', '剪切', Scissors),
+          exec('copy', 'copy', '拷贝', Copy),
+          exec('paste', 'paste', '粘贴', ClipboardPaste),
+          exec('select-all', 'selectAll', '全选', Frame),
+          sep('e2'),
+          cmd('toggle-find', Search),
+        ],
+      },
+      {
+        label: '视图',
+        items: [
+          cmd('toggle-sidebar', PanelLeft),
+          cmd('toggle-outline', ListTree),
+          cmd('toggle-backlinks', Link2),
+          cmd('toggle-graph', Network),
+          cmd('toggle-ai', Sparkles),
+          cmd('toggle-ask', ScanSearch),
+          sep('v1'),
+          cmd('toggle-source', Code),
+          cmd('toggle-focus', Eye),
+          cmd('toggle-typewriter', AlignCenter),
+          sep('v2'),
+          cmd('cycle-theme', Palette),
+        ],
+      },
+      {
+        label: '前往',
+        items: [
+          cmd('quick-switch', FileText),
+          sys('command-palette', '命令面板', CommandIcon, () => setShowCommandPalette(true)),
+          sep('g1'),
+          cmd('prev-tab', ChevronLeft),
+          cmd('next-tab', ChevronRight),
+        ],
+      },
+      {
+        label: '窗口',
+        items: [
+          sys('minimize', '最小化', Minus, () => { void getCurrentWindow().minimize(); }),
+          sys('maximize', '缩放', Maximize2, () => { void getCurrentWindow().toggleMaximize(); }),
+        ],
+      },
+      {
+        label: '帮助',
+        items: [
+          cmd('welcome-guide', BookOpen),
+          sys('command-palette-help', '全部命令（命令面板）', CommandIcon, () => setShowCommandPalette(true)),
+          sep('h1'),
+          cmd('open-settings', Settings2),
+          sys('about', `关于 ZenNote ${__APP_VERSION__}`, HelpCircle, () => showToast(`ZenNote ${__APP_VERSION__}`)),
+          sys('quit', '退出', X, () => { void getCurrentWindow().close(); }),
+        ],
+      },
+    ];
+  }, [commands]);
 
   const handleTagClick = useCallback((tag: string) => {
     setActiveTag(prev => prev === tag ? null : tag);
@@ -1981,6 +2192,24 @@ const App = () => {
     : showBacklinks && currentNote ? 'backlinks'
     : outlineOpen && currentNote ? 'outline'
     : null;
+
+  // 右缘工具栏的开关语义：点已激活的 = 收起；点其它 = 一次只开一个（互斥在这里统一做，
+  // 否则按上面的优先级，开着 AI 时点大纲会被优先级静默吞掉）
+  const toggleRightPanel = useCallback((p: 'graph' | 'ask' | 'ai' | 'backlinks' | 'outline') => {
+    if (activeRightPanel === p) {
+      if (p === 'graph') setShowKnowledgeGraph(false);
+      else if (p === 'ask') setShowAskPanel(false);
+      else if (p === 'ai') setShowAIPanel(false);
+      else if (p === 'backlinks') setShowBacklinks(false);
+      else setOutlineOpen(false);
+      return;
+    }
+    setShowKnowledgeGraph(p === 'graph');
+    setShowAskPanel(p === 'ask');
+    setShowAIPanel(p === 'ai');
+    setShowBacklinks(p === 'backlinks');
+    setOutlineOpen(p === 'outline');
+  }, [activeRightPanel]);
 
   // When a tag is active, filter the quick switcher-style file list to that tag's notes
   // 嵌套标签：选中父标签时包含所有后代标签的笔记（前缀匹配 "tag/" 或完全相等）
@@ -2007,7 +2236,9 @@ const App = () => {
 
   return (
     <ErrorBoundary>
-    <div style={{ display: 'flex', height: '100vh', width: '100%', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100%', overflow: 'hidden' }}>
+      <TitleBar currentDir={currentDir} onOpenFolder={handleOpenFolder} appMenuGroups={appMenuGroups} />
+      <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
       <Sidebar
         isOpen={sidebarOpen}
         currentDir={currentDir}
@@ -2033,9 +2264,15 @@ const App = () => {
         <Resizer
           side="left"
           size={sidebarWidth}
-          min={180}
+          min={110}
           max={sidebarMax}
           onResize={(w) => {
+            // 拖过吸附阈值直接收起侧栏：「往左合并」此前没有鼠标路径——
+            // 分隔条只能缩到 180 就到底，想收起只能按 ⌘B，拖到底也合不上
+            if (w <= 150) {
+              setSidebarOpen(false);
+              return;
+            }
             setSidebarWidth(w);
             localStorage.setItem('sidebarWidth', String(w));
           }}
@@ -2067,7 +2304,11 @@ const App = () => {
           isSplit={!!splitNote}
           onCloseOthers={closeOtherTabs}
           onCloseToRight={closeTabsToRight}
+          onCloseAll={() => { void closeAllTabs(); }}
           onReorder={reorderTabs}
+          onReopenClosed={() => { void handleReopenTab(); }}
+          pinnedIds={pinnedTabs}
+          onTogglePin={(id) => togglePinTab(id, !pinnedTabs.has(id))}
         />
         {openTabs.length === 0 ? (
           <Welcome
@@ -2082,20 +2323,14 @@ const App = () => {
         ) : (
           <div className={`editor-area ${splitNote ? 'split' : ''}`}>
             <div className="editor-pane editor-pane-main">
-              {isLoading && (
+              {loadingOverlayVisible && (
                 <div className="editor-loading">
                   <div className="loading-spinner" />
                 </div>
               )}
               {currentNote && (
                 <>
-                  <Breadcrumb
-                    filePath={currentNote.filePath}
-                    noteTitle={currentNote.title}
-                    headings={headings}
-                    activeHeadingId={activeHeading}
-                    onHeadingClick={handleJumpToHeading}
-                  />
+                  {/* 面包屑已挪进底部状态栏左段（StatusBar），头部不再单独占一行 */}
                   {renderFileContent(currentNote)}
                   {currentNote.fileType === 'markdown' && (
                     <StatusBar
@@ -2113,6 +2348,11 @@ const App = () => {
                       onToggleFocusMode={() => setFocusMode((prev: boolean) => !prev)}
                       onToggleTypewriterMode={() => setTypewriterMode((prev: boolean) => !prev)}
                       onToggleDocumentWide={toggleRightPanelWide}
+                      filePath={currentNote.filePath}
+                      noteTitle={currentNote.title}
+                      headings={headings}
+                      activeHeadingId={activeHeading}
+                      onHeadingClick={handleJumpToHeading}
                     />
                   )}
                 </>
@@ -2120,13 +2360,6 @@ const App = () => {
             </div>
             {splitNote && (
               <div className="editor-pane editor-pane-split">
-                <Breadcrumb
-                  filePath={splitNote.filePath}
-                  noteTitle={splitNote.title}
-                  headings={splitHeadings}
-                  activeHeadingId={splitActiveHeading}
-                  onHeadingClick={handleJumpToHeadingSplit}
-                />
                 {renderFileContent(splitNote, /* split */ true)}
                 {splitNote.fileType === 'markdown' && (
                   <StatusBar
@@ -2144,6 +2377,11 @@ const App = () => {
                     onToggleFocusMode={() => setFocusMode((prev: boolean) => !prev)}
                     onToggleTypewriterMode={() => setTypewriterMode((prev: boolean) => !prev)}
                     onToggleDocumentWide={toggleRightPanelWide}
+                    filePath={splitNote.filePath}
+                    noteTitle={splitNote.title}
+                    headings={splitHeadings}
+                    activeHeadingId={splitActiveHeading}
+                    onHeadingClick={handleJumpToHeadingSplit}
                   />
                 )}
               </div>
@@ -2405,6 +2643,14 @@ const App = () => {
         </>
       )}
 
+      {/* 右缘工具栏：面板/元数据行的一按钮开关 */}
+      <RightRail
+        activePanel={activeRightPanel}
+        onTogglePanel={toggleRightPanel}
+        metaOpen={metaOpen}
+        onToggleMeta={toggleMetaOpen}
+      />
+
       <ErrorBoundary>
         <Suspense fallback={null}>
           <SettingsDialog
@@ -2485,6 +2731,7 @@ const App = () => {
 
       <ToastHost />
       <DialogHost />
+      </div>
     </div>
     </ErrorBoundary>
   );

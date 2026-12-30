@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Folder, FileText, Search, Plus, ChevronRight, ChevronDown,
-  Home, Clock, Files, Hash, Settings, Sparkles, Calendar, X, ScanSearch, PanelLeftOpen
+  Clock, Files, Hash, Settings, Sparkles, Calendar, X, ScanSearch,
+  PanelLeftOpen, PanelLeftClose, MoreVertical, ChevronsDownUp, ChevronsUpDown
 } from 'lucide-react';
 import type { FileItem, Note, RecentFile, Tag } from '../types';
 import { useFileOperations } from '../hooks/useFileOperations';
@@ -10,7 +11,6 @@ import { searchNotes } from '../lib/searchIndex';
 import { confirmDialog, notify, promptDialog } from '../lib/dialogs';
 import { displayName, isMarkdownPath } from '../lib/fileTypes';
 import { clearRecentFiles, formatRecentTime, listRecentFiles, mutateRecentFiles, subscribeRecentFiles } from '../lib/recentFiles';
-import { clearRecentFolders, folderDisplayName, listRecentFolders, recordRecentFolder, subscribeRecentFolders, type RecentFolder } from '../lib/recentFolders';
 import { FolderContextMenu, MoveTarget } from './FolderContextMenu';
 import { TagsPanel } from './TagsPanel';
 import { modKeys, MOD } from '../lib/modifier';
@@ -120,11 +120,6 @@ export const Sidebar = ({
   // 不再自己读写 localStorage、自己拼显示名
   useEffect(() => subscribeRecentFiles(() => setRecentFiles(listRecentFiles())), []);
 
-  // 「最近文件夹」与弹出菜单：App 记账（handleOpen* 三处），这里只读
-  const [recentFolders, setRecentFolders] = useState<RecentFolder[]>(listRecentFolders);
-  const [showFolderMenu, setShowFolderMenu] = useState(false);
-  useEffect(() => subscribeRecentFolders(() => setRecentFolders(listRecentFolders())), []);
-
   // ── 子树预览浮层（2026-11-01）──────────────────────────────
   // 侧栏窄、层级一深缩进就吃掉行宽，深处的名字被挤成一条缝。
   // 点目录行尾部的「⟩」从行旁弹出该目录的子树浮层：紧凑列表、
@@ -157,27 +152,6 @@ export const Sidebar = ({
       document.removeEventListener('keydown', esc);
     };
   }, [peek]);
-
-  /** 点目录名：有历史就弹出列表，没有就直接走打开对话框 */
-  const handleDirNameClick = () => {
-    if (listRecentFolders().length <= 1) {
-      handleFolderSelect();
-      return;
-    }
-    setShowFolderMenu(v => !v);
-  };
-
-  // 点菜单外面就收起（capture 阶段拦，避免先触发文件树的点击）
-  useEffect(() => {
-    if (!showFolderMenu) return;
-    const close = (e: MouseEvent) => {
-      const t = e.target as HTMLElement;
-      if (t.closest('.sidebar-folder-menu') || t.closest('.sidebar-dir-name')) return;
-      setShowFolderMenu(false);
-    };
-    document.addEventListener('mousedown', close, true);
-    return () => document.removeEventListener('mousedown', close, true);
-  }, [showFolderMenu]);
 
   // 相对时间的参照点：不跟着走的话"刚刚"能一直挂一小时。
   // 只在「最近打开」这一页开着时掐表，别的页不养定时器。
@@ -268,6 +242,43 @@ export const Sidebar = ({
     if (!result.canceled && result.filePath) {
       // 只上报给 App，目录状态由 App 统一持有（否则侧栏和主窗口会各说各话）
       onOpenFolder(result.filePath);
+    }
+  };
+
+  // openidea 同款：文件树头部「全部折叠 / 全部展开」。
+  // 展开走后端递归列目录一次拿全（list-files-recursive），不再逐层点击；
+  // 目录太多时受后端排除清单保护（.git/node_modules 不进树）。
+  const collapseAllFolders = () => {
+    setExpandedFolders(new Set());
+    setTreeBudgets({});
+  };
+
+  const expandAllFolders = async () => {
+    if (!currentDir) return;
+    setLoading(true);
+    const seq = ++treeSeqRef.current;
+    try {
+      const result = await listFilesRecursive(currentDir);
+      if (seq !== treeSeqRef.current) return;
+      if (result.success && result.files) {
+        const allDirs = new Set<string>();
+        const prune = (nodes: any[]): any[] =>
+          nodes
+            .filter(n => !String(n.name || '').startsWith('.'))
+            .map(n => {
+              if (n.isDirectory) {
+                allDirs.add(n.path);
+                return { ...n, children: n.children ? prune(n.children) : undefined };
+              }
+              return n;
+            });
+        const tree = prune(result.files);
+        setExpandedFolders(allDirs);
+        setTreeBudgets({});
+        setFileTree(tree);
+      }
+    } finally {
+      if (seq === treeSeqRef.current) setLoading(false);
     }
   };
 
@@ -489,7 +500,25 @@ export const Sidebar = ({
     dragItemRef.current = null;
     setDropTargetDir(null);
     if (!src || !canDropInto(src.path, targetDir)) return;
+    // 拖到同级文件的行上 = 目标目录就是自己的父目录，原地搬家是无意义的报错
+    if (pathDirname(src.path) === targetDir) return;
     await moveInto(src.path, targetDir, src.isDir);
+  };
+
+  /** 拖到「文件」行上 = 移到该文件所在的文件夹（与拖到那个文件夹等效） */
+  const handleFileDragOver = (e: React.DragEvent, file: FileItem) => {
+    handleDirDragOver(e, pathDirname(file.path));
+  };
+
+  const handleFileDrop = (e: React.DragEvent, file: FileItem) => {
+    handleDirDrop(e, pathDirname(file.path));
+  };
+
+  /** 行内 ⋮ 按钮：与右键菜单同一份动作。click 有真实坐标，直接复用定位逻辑 */
+  const handleKebabMenu = (e: React.MouseEvent, file: FileItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    handleContextMenu(e, file);
   };
 
   const moveInto = async (srcPath: string, targetDir: string, isDir: boolean) => {
@@ -718,6 +747,17 @@ export const Sidebar = ({
               >
                 <ChevronRight size={12} />
               </span>
+              {/* 行内 ⋮：与右键菜单同一份动作，鼠标单键用户的唯一入口 */}
+              <span
+                className="sidebar-node-menu"
+                role="button"
+                aria-label={`${file.name} 的操作菜单`}
+                title="操作菜单"
+                onClick={(e) => handleKebabMenu(e, file)}
+                onContextMenu={(e) => handleKebabMenu(e, file)}
+              >
+                <MoreVertical size={14} />
+              </span>
             </button>
             {expandedFolders.has(file.path) && (file as any).children && renderBudgeted((file as any).children, depth + 1, file.path)}
           </>
@@ -728,114 +768,122 @@ export const Sidebar = ({
             role="treeitem"
             onClick={() => handleFileClick(file)}
             onContextMenu={(e) => handleContextMenu(e, file)}
-            // 笔记行不是放置目标：吞掉 dragover 让它不冒泡到列表容器，
-            // 否则"把笔记拖到另一篇笔记上"会被容器当成放回根目录。
-            onDragOver={(e) => e.stopPropagation()}
+            // 拖到「文件」行上 = 移到它所在的文件夹（与拖到那个文件夹等效）
+            onDragOver={(e) => handleFileDragOver(e, file)}
+            onDrop={(e) => handleFileDrop(e, file)}
           >
             <FileText size={14} />
             <span>{displayName(file.path)}</span>
+            {/* 行内 ⋮：与右键菜单同一份动作，鼠标单键用户的唯一入口 */}
+            <span
+              className="sidebar-node-menu"
+              role="button"
+              aria-label={`${displayName(file.path)} 的操作菜单`}
+              title="操作菜单"
+              onClick={(e) => handleKebabMenu(e, file)}
+              onContextMenu={(e) => handleKebabMenu(e, file)}
+            >
+              <MoreVertical size={14} />
+            </span>
           </button>
         )}
       </div>
     ));
   };
 
-  if (!isOpen) {
-    return (
-      <div className="sidebar-collapsed">
-        {/* 展开按钮放最上面：这是折叠态里唯一能回去的入口 */}
-        <button className="toolbar-btn" onClick={onToggle} title={modKeys('展开侧边栏（Cmd+B）')}>
-          <PanelLeftOpen size={18} />
-        </button>
-        <button className="toolbar-btn" onClick={handleFolderSelect} title={modKeys('打开文件夹（Cmd+Shift+O）')}>
-          <Home size={18} />
-        </button>
-        <button className="toolbar-btn" onClick={onNewNote} title="新建笔记">
-          <Plus size={18} />
-        </button>
-      </div>
-    );
-  }
-
   return (
-    <div className="sidebar" role="navigation" aria-label="笔记导航" style={width ? { width: `${width}px` } : undefined}>
-      <div className="sidebar-header">
-        <span className="sidebar-title">ZenNote</span>
-        <button className="toolbar-btn" onClick={onNewNote} title="新建笔记">
-          <Plus size={16} />
-        </button>
+    <div className="sidebar" role="navigation" aria-label="笔记导航">
+      {/* VS Code 式活动栏：视图切换在上、工具入口沉底，面板只放内容。
+          点当前激活的视图图标 = 收起面板；再点 = 展开（折叠后活动栏仍留守）。 */}
+      <div className="activity-bar">
+        <div className="activity-bar-group">
+          {/* ☰ 应用菜单在自绘标题栏左上角（TitleBar），活动栏从视图切换开始 */}
+          {([
+            ['files', Files, '文件树', '文件树'],
+            ['recent', Clock, '最近打开', '最近打开'],
+            ['search', Search, modKeys('全文搜索（Cmd+K）'), '全文搜索'],
+            ['tags', Hash, '标签', '标签'],
+          ] as const).map(([tab, Icon, tip, label]) => (
+            <button
+              key={tab}
+              className={`activity-bar-btn ${activeTab === tab ? 'active' : ''}`}
+              aria-pressed={activeTab === tab}
+              onClick={() => {
+                if (activeTab === tab && isOpen) { onToggle?.(); return; }
+                setActiveTab(tab);
+                if (!isOpen) onToggle?.();
+              }}
+              title={tip}
+              aria-label={label}
+            >
+              <Icon size={18} />
+            </button>
+          ))}
+          <div className="activity-bar-sep" />
+          <button className="activity-bar-btn" onClick={onNewNote} title={modKeys('新建笔记（Cmd+N）')} aria-label="新建笔记">
+            <Plus size={18} />
+          </button>
+        </div>
+        <div className="activity-bar-group activity-bar-bottom">
+          {onCreateDaily && (
+            <button className="activity-bar-btn" onClick={onCreateDaily} title={modKeys('今日日记（Cmd+Shift+D）')} aria-label="今日日记">
+              <Calendar size={18} />
+            </button>
+          )}
+          {onOpenAsk && (
+            <button className="activity-bar-btn" onClick={onOpenAsk} title="问笔记：用自然语言检索并回答，带出处" aria-label="问笔记">
+              <ScanSearch size={18} />
+            </button>
+          )}
+          {onOpenAI && (
+            <button className="activity-bar-btn" onClick={onOpenAI} title={modKeys('AI 助手（Cmd+J）')} aria-label="AI 助手">
+              <Sparkles size={18} />
+            </button>
+          )}
+          {onOpenSettings && (
+            <button className="activity-bar-btn" onClick={onOpenSettings} title={modKeys('设置（Cmd+,）')} aria-label="设置">
+              <Settings size={18} />
+            </button>
+          )}
+          {onToggle && (
+            <button
+              className="activity-bar-btn"
+              onClick={onToggle}
+              title={modKeys(isOpen ? '收起侧栏（Cmd+B）' : '展开侧栏（Cmd+B）')}
+              aria-label={isOpen ? '收起侧栏' : '展开侧栏'}
+            >
+              {isOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
+            </button>
+          )}
+        </div>
       </div>
-
-      <div className="sidebar-tabs" role="group" aria-label="侧栏视图">
-        {/* 用 aria-pressed 而不是 role=tab：这四个按钮下面没有四个 tabpanel，
-            标成 tab 只会得到一组指向不存在面板的 aria-controls。跟状态栏那排模式按钮同一套约定。 */}
-        <button className={`sidebar-tab ${activeTab === 'files' ? 'active' : ''}`} aria-pressed={activeTab === 'files'} onClick={() => setActiveTab('files')} title="文件树" aria-label="文件树">
-          <Files size={14} />
-        </button>
-        <button className={`sidebar-tab ${activeTab === 'recent' ? 'active' : ''}`} aria-pressed={activeTab === 'recent'} onClick={() => setActiveTab('recent')} title="最近打开" aria-label="最近打开">
-          <Clock size={14} />
-        </button>
-        <button className={`sidebar-tab ${activeTab === 'search' ? 'active' : ''}`} aria-pressed={activeTab === 'search'} onClick={() => setActiveTab('search')} title={modKeys('全文搜索（Cmd+K）')} aria-label="全文搜索">
-          <Search size={14} />
-        </button>
-        <button className={`sidebar-tab ${activeTab === 'tags' ? 'active' : ''}`} aria-pressed={activeTab === 'tags'} onClick={() => setActiveTab('tags')} title="标签" aria-label="标签">
-          <Hash size={14} />
-        </button>
-      </div>
-
+      {isOpen && (
+      <div className="sidebar-panel" style={width ? { width: `${width}px` } : undefined}>
       {activeTab === 'files' && (
         <>
-          <div className="sidebar-search">
-            <button className="toolbar-btn" onClick={handleFolderSelect} title={modKeys('打开文件夹（Cmd+Shift+O）')} style={{ width: 28, height: 28 }}>
-              <Folder size={14} />
-            </button>
-            {/* 点名字弹出「最近文件夹」：切目录不用每次都走 Cmd+Shift+O 再翻目录树。
-                只有一个条目时（就是当前这个）弹出也没有信息量，此时直接走打开对话框。 */}
-            <button
-              className="sidebar-dir-name"
-              onClick={handleDirNameClick}
-              title={currentDir || '打开文件夹'}
-            >
-              {currentDir ? currentDir.split('/').pop() : '未打开文件夹'}
-            </button>
-            {showFolderMenu && (
-              <div className="sidebar-folder-menu" role="menu">
-                <div className="sidebar-folder-menu-head">
-                  <span>最近打开的文件夹</span>
-                  {recentFolders.length > 0 && (
-                    <button
-                      className="sidebar-folder-menu-clear"
-                      onClick={() => { clearRecentFolders(); }}
-                      title="清空列表（不删除文件夹）"
-                    >
-                      清空
-                    </button>
-                  )}
-                </div>
-                {recentFolders.length === 0 ? (
-                  <div className="sidebar-folder-menu-empty">还没有记录</div>
-                ) : (
-                  recentFolders.map(f => (
-                    <button
-                      key={f.path}
-                      className={`sidebar-folder-menu-item ${f.path === currentDir ? 'active' : ''}`}
-                      onClick={() => { setShowFolderMenu(false); onOpenFolder(f.path); }}
-                      title={f.path}
-                    >
-                      <Folder size={13} />
-                      <span className="sidebar-folder-menu-name">{folderDisplayName(f.path)}</span>
-                      <span className="sidebar-folder-menu-time">{formatRecentTime(f.lastOpened, now)}</span>
-                    </button>
-                  ))
-                )}
-                <div className="sidebar-folder-menu-sep" />
-                <button className="sidebar-folder-menu-item" onClick={() => { setShowFolderMenu(false); handleFolderSelect(); }}>
-                  <Folder size={13} />
-                  <span>打开其它文件夹…</span>
-                </button>
-              </div>
-            )}
-          </div>
+          {/* 文件夹切换在自绘标题栏（TitleBar）：这里直接从树开始，不再重复一行目录条 */}
+          {currentDir && fileTree.length > 0 && (
+            <div className="sidebar-tree-tools" role="toolbar" aria-label="文件树操作">
+              <span className="sidebar-tree-tools-title" title={currentDir}>项目</span>
+              <button
+                className="sidebar-tree-tool-btn"
+                onClick={collapseAllFolders}
+                title="全部折叠"
+                aria-label="全部折叠文件夹"
+                disabled={expandedFolders.size === 0}
+              >
+                <ChevronsDownUp size={14} />
+              </button>
+              <button
+                className="sidebar-tree-tool-btn"
+                onClick={() => { void expandAllFolders(); }}
+                title="全部展开"
+                aria-label="全部展开文件夹"
+              >
+                <ChevronsUpDown size={14} />
+              </button>
+            </div>
+          )}
           <div
             className={`sidebar-file-list ${dropTargetDir === currentDir ? 'drop-target' : ''}`}
             role="tree"
@@ -1026,35 +1074,8 @@ export const Sidebar = ({
         />
       )}
 
-      <div
-        className="sidebar-footer"
-        style={{
-          marginTop: 12,
-          paddingTop: 12,
-          borderTop: `1px solid var(--ant-color-border-secondary)`,
-        }}
-      >
-        {onCreateDaily && (
-          <button className="toolbar-btn" onClick={onCreateDaily} title={modKeys('今日日记（Cmd+Shift+D）')}>
-            <Calendar size={16} />
-          </button>
-        )}
-        {onOpenAsk && (
-          <button className="toolbar-btn" onClick={onOpenAsk} title="问笔记：用自然语言检索并回答，带出处">
-            <ScanSearch size={16} />
-          </button>
-        )}
-        {onOpenAI && (
-          <button className="toolbar-btn" onClick={onOpenAI} title={modKeys('AI 助手（Cmd+J）')}>
-            <Sparkles size={16} />
-          </button>
-        )}
-        {onOpenSettings && (
-          <button className="toolbar-btn" onClick={onOpenSettings} title={modKeys('设置（Cmd+,）')}>
-            <Settings size={16} />
-          </button>
-        )}
       </div>
+      )}
     </div>
   );
 };

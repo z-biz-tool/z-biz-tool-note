@@ -101,10 +101,15 @@ test("代码与文本统一归 code", () => {
   assert.equal(kindOf("a.json"), "code");
 });
 
-test("认不出的扩展名归 binary（不是 code，避免拿文本查看器打开二进制）", () => {
+test("认不出的扩展名归 binary（真二进制由 App 侧 read_to_string 失败兜底）", () => {
   assert.equal(kindOf("a.bin"), "binary");
-  assert.equal(kindOf("Makefile"), "binary");
-  assert.equal(kindOf("a"), "binary");
+  assert.equal(kindOf("a.xyz"), "binary");
+});
+
+test("无扩展名文件按代码/文本打开（dockerfile、Makefile、LICENSE… 点开都有下文）", () => {
+  assert.equal(kindOf("Makefile"), "code");
+  assert.equal(kindOf("a"), "code");
+  assert.equal(kindOf("dockerfile"), "code");
 });
 
 /* ─────────────────────────── codeLangOf / mimeOf ─────────────────────────── */

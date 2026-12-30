@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X, SplitSquareHorizontal, FileText, MoreHorizontal } from 'lucide-react';
+import { X, SplitSquareHorizontal, FileText, MoreHorizontal, Pin, PinOff } from 'lucide-react';
 import type { Note } from '../types';
 import { modKeys } from '../lib/modifier';
 import { useClampedMenuPos } from '../lib/useClampedMenuPos';
@@ -19,7 +19,12 @@ interface TabsBarProps {
   isSplit: boolean;
   onCloseOthers?: (keepId: string) => void;
   onCloseToRight?: (tabId: string) => void;
+  onCloseAll?: () => void;
   onReorder?: (fromIndex: number, toIndex: number) => void;
+  onReopenClosed?: () => void;
+  /** 固定标签集合（openidea 同款）：固定后钉在最前、无关闭按钮 */
+  pinnedIds?: ReadonlySet<string>;
+  onTogglePin?: (id: string) => void;
 }
 
 // 顶部标签栏：展示所有打开的笔记；点击切换、中键或右键在分屏中打开、× 关闭
@@ -34,7 +39,11 @@ export const TabsBar = React.memo(({
   isSplit,
   onCloseOthers,
   onCloseToRight,
+  onCloseAll,
   onReorder,
+  onReopenClosed,
+  pinnedIds,
+  onTogglePin,
 }: TabsBarProps) => {
   // 右键菜单状态
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
@@ -140,10 +149,11 @@ export const TabsBar = React.memo(({
           const isActive = tab.id === activeId;
           const isSplitTab = tab.id === splitId;
           const isHovered = hoveredTab === tab.id;
+          const isPinned = !!pinnedIds?.has(tab.id);
           return (
             <div
               key={tab.id}
-              className={`tab-item ${isActive ? 'active' : ''} ${isSplitTab ? 'split' : ''} ${dragIndex === index ? 'dragging' : ''} ${dragOverIndex === index && dragIndex !== null && dragIndex < index ? 'drag-over-right' : ''} ${dragOverIndex === index && dragIndex !== null && dragIndex > index ? 'drag-over-left' : ''} ${isHovered ? 'hovered' : ''}`}
+              className={`tab-item ${isActive ? 'active' : ''} ${isSplitTab ? 'split' : ''} ${isPinned ? 'pinned' : ''} ${dragIndex === index ? 'dragging' : ''} ${dragOverIndex === index && dragIndex !== null && dragIndex < index ? 'drag-over-right' : ''} ${dragOverIndex === index && dragIndex !== null && dragIndex > index ? 'drag-over-left' : ''} ${isHovered ? 'hovered' : ''}`}
               role="tab"
               aria-selected={isActive}
               tabIndex={isActive ? 0 : -1}
@@ -160,25 +170,27 @@ export const TabsBar = React.memo(({
                 }
               }}
               title={tab.filePath || tab.title}
-              draggable
+              draggable={!isPinned}
               onDragStart={(e) => handleDragStart(e, index)}
               onDragOver={(e) => handleDragOver(e, index)}
               onDrop={(e) => handleDrop(e, index)}
               onDragEnd={handleDragEnd}
             >
-              <FileText size={12} className="tab-icon" />
+              {isPinned ? <Pin size={11} className="tab-icon tab-pin-icon" /> : <FileText size={12} className="tab-icon" />}
               <span className="tab-title">{displayTitles[index] || '未命名'}</span>
               {tab.isDirty && <span className="tab-dirty" title="未保存">●</span>}
-              <button
-                className="tab-close"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClose(tab.id);
-                }}
-                title={modKeys('关闭 (Cmd+W)')}
-              >
-                <X size={12} />
-              </button>
+              {!isPinned && (
+                <button
+                  className="tab-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClose(tab.id);
+                  }}
+                  title={modKeys('关闭 (Cmd+W)')}
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
           );
         })}
@@ -197,6 +209,14 @@ export const TabsBar = React.memo(({
           <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onClose(contextMenu.tabId); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onClose(contextMenu.tabId); setContextMenu(null); } }}>关闭标签</div>
           <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onCloseOthers?.(contextMenu.tabId); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onCloseOthers?.(contextMenu.tabId); setContextMenu(null); } }}>关闭其他标签</div>
           <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onCloseToRight?.(contextMenu.tabId); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onCloseToRight?.(contextMenu.tabId); setContextMenu(null); } }}>关闭右侧标签</div>
+          <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onCloseAll?.(); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onCloseAll?.(); setContextMenu(null); } }}>关闭全部标签</div>
+          <div className="tab-context-separator" />
+          {pinnedIds?.has(contextMenu.tabId) ? (
+            <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onTogglePin?.(contextMenu.tabId); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onTogglePin?.(contextMenu.tabId); setContextMenu(null); } }}><PinOff size={12} /> 取消固定</div>
+          ) : (
+            <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onTogglePin?.(contextMenu.tabId); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onTogglePin?.(contextMenu.tabId); setContextMenu(null); } }}><Pin size={12} /> 固定标签页</div>
+          )}
+          <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { onReopenClosed?.(); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { onReopenClosed?.(); setContextMenu(null); } }}>重新打开已关闭的标签页</div>
           <div className="tab-context-separator" />
           <div className="tab-context-item" role="menuitem" tabIndex={0} onClick={() => { copyTabPath(contextMenu.tabId); setContextMenu(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { copyTabPath(contextMenu.tabId); setContextMenu(null); } }}>复制文件路径</div>
         </div>

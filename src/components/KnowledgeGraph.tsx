@@ -56,7 +56,7 @@ const TAG_COLORS = [
 
 /** 主题相关的连线/强调色（画布上的 canvas 颜色读不到 CSS 变量，按主题给常量） */
 const THEME_COLORS: Record<string, { link: string; ghostLink: string; accent: string; hover: string; ghost: string; file: string }> = {
-  light: { link: '#d0d0d6', ghostLink: 'rgba(107,114,128,0.28)', accent: '#4f46e5', hover: '#818cf8', ghost: 'rgba(107,114,128,0.45)', file: '#8b95a5' },
+  light: { link: '#d0d0d6', ghostLink: 'rgba(107,114,128,0.28)', accent: '#2563eb', hover: '#3b82f6', ghost: 'rgba(107,114,128,0.45)', file: '#8b95a5' },
   dark:  { link: '#333852', ghostLink: 'rgba(129,137,176,0.22)', accent: '#7aa2f7', hover: '#89b4fa', ghost: 'rgba(129,137,176,0.40)', file: '#64708c' },
   sepia: { link: '#d9cdb2', ghostLink: 'rgba(140,120,90,0.28)', accent: '#b45309', hover: '#d97706', ghost: 'rgba(140,120,90,0.45)', file: '#a08d6b' },
 };

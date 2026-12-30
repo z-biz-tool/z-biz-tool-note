@@ -53,7 +53,7 @@ function ChipEditor({
             padding: '1px 6px',
             borderRadius: 4,
             background: 'var(--tag-bg, rgba(102,126,234,0.1))',
-            color: 'var(--tag-color, #667eea)',
+            color: 'var(--tag-color, #2563eb)',
           }}
         >
           {item}
@@ -86,7 +86,7 @@ function ChipEditor({
           style={{
             border: 'none',
             background: 'none',
-            color: 'var(--tag-color, #667eea)',
+            color: 'var(--tag-color, #2563eb)',
             cursor: 'pointer',
             padding: '1px 6px',
             fontSize: 12,
@@ -110,7 +110,7 @@ function ChipEditor({
             padding: '1px 6px',
             borderRadius: 4,
             background: 'var(--tag-bg, rgba(102,126,234,0.1))',
-            color: 'var(--tag-color, #667eea)',
+            color: 'var(--tag-color, #2563eb)',
           }}
         >
           {item}

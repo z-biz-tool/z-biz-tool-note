@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "ZenNote",
+        "decorations": false,
         "width": 900,
         "height": 700,
         "minWidth": 700,
