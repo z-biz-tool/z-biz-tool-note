@@ -24,6 +24,7 @@ import { recordRecentFile } from './lib/recentFiles';
 import { recordRecentFolder } from './lib/recentFolders';
 import { parseWikiLinkTarget } from './lib/WikiLinkExtension';
 import { resolveNotePath } from './lib/noteResolve';
+import { excerptMarkdown, extractWikiLinks, type WikiPreview } from './lib/notePreview';
 import { runAiStream } from './lib/aiStream';
 import { rebuildIndex, indexNote, unindexNote } from './lib/searchIndex';
 import { loadAiConfigFromStores, saveAiConfigToStores, DEFAULT_AI_CONFIG } from './lib/aiSecrets';
@@ -43,7 +44,7 @@ import { type AppMenuGroup, type AppMenuItem } from './components/AppMenu';
 import { modKeys } from './lib/modifier';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { PanelHeader } from './components/PanelHeader';
-import { ListTree, Link2, Sparkles, Network, FileText, ScanSearch, FilePlus, FolderOpen, Save, SaveAll, FileDown, FileCode, Calendar, Mic, History, Undo2, Redo2, Scissors, Copy, ClipboardPaste, Frame, PanelLeft, Code, Palette, Command as CommandIcon, BookOpen, HelpCircle, Settings2, ChevronLeft, ChevronRight, Minus, X, Search, Eye, AlignCenter, Maximize2 } from 'lucide-react';
+import { ListTree, Link2, Sparkles, Network, FileText, ScanSearch, FilePlus, FolderOpen, Save, SaveAll, FileDown, FileCode, Calendar, Mic, History, Undo2, Redo2, Scissors, Copy, ClipboardPaste, Frame, PanelLeft, Code, Palette, Command as CommandIcon, BookOpen, HelpCircle, Settings2, ChevronLeft, ChevronRight, Minus, X, Search, Eye, AlignCenter, Maximize2, Shuffle } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Note, ThemeName, EditorMode, HeadingItem, Command, GraphNode, GraphLink, AIConfig, AIMessage, Template, Tag, Backlink, UnlinkedMention, Config } from './types';
 import type { AIAction } from './components/AIPanel';
@@ -1422,6 +1423,17 @@ const App = () => {
     else showToast(tr('toast', 'noteNotFound').replace('{name}', t), 'error');
   }, [allFiles, handleOpenFile, showToast]);
 
+  // 随机打开一篇笔记（灵感/回顾）：排除当前这篇，避免「随机」点了等于没点
+  const handleRandomNote = useCallback(() => {
+    const notes = allFiles.filter(f => /\.(md|markdown)$/i.test(f.path || '') && f.path !== currentNote?.filePath);
+    if (notes.length === 0) {
+      showToast(tr('toast', 'noOtherNotes'), 'info');
+      return;
+    }
+    const pick = notes[Math.floor(Math.random() * notes.length)];
+    void handleOpenFile(pick.path);
+  }, [allFiles, currentNote?.filePath, handleOpenFile, showToast]);
+
   // `[[` 补全的候选：目录里的 markdown 笔记名。allFiles 的 name 在 refreshFileList 里
   // 就已经去掉了 .md/.markdown（它同时也是 handleWikiLinkNavigate 的比对键），
   // 所以"是不是 markdown"只能看 path——用 name 判扩展名会一条都筛不出来。
@@ -1444,6 +1456,33 @@ const App = () => {
     (target: string) => resolveNotePath(allFiles, target),
     [allFiles],
   );
+
+  // 双链悬停预览：目标存在 → 读标题 + 摘要（打开着的标签优先取内存正文，未保存的编辑也算数）；
+  // 解析不到路径 → null，由卡片显示「还没创建」。读盘失败不冒充幽灵。
+  const loadWikiPreview = useCallback(async (target: string): Promise<WikiPreview | null> => {
+    const path = resolveNotePath(allFiles, target);
+    if (!path) return null;
+    const open = openTabsRef.current.find(t => t.filePath === path);
+    const title = open?.title || displayName(path);
+    if (open) return { exists: true, path, title, excerpt: excerptMarkdown(open.content) };
+    try {
+      const res = await readFile(path);
+      return { exists: true, path, title, excerpt: res?.success && typeof res.content === 'string' ? excerptMarkdown(res.content) : '' };
+    } catch {
+      return { exists: true, path, title, excerpt: '' };
+    }
+  }, [allFiles, readFile]);
+
+  // 出链：当前笔记正文里的全部 [[双链]]（口径同 Rust extract_links），带解析结果。
+  // 只在反链面板打开时才扫全文：每敲一个字都全量正则一遍大文档不划算
+  const outgoingLinks = useMemo(() => {
+    if (!currentNote || !showBacklinks) return [];
+    return extractWikiLinks(currentNote.content).map(l => {
+      const path = resolveNotePath(allFiles, l.target);
+      const title = path ? (displayName(path) || l.target) : l.target;
+      return { target: l.target, embed: l.embed, path, title };
+    });
+  }, [currentNote, allFiles, showBacklinks]);
 
   const handleOpenFolder = useCallback((dirPath: string) => {
     if (dirPath) {
@@ -1519,6 +1558,7 @@ const App = () => {
             onActiveHeadingChange={handleSplitActiveHeadingChange}
             scrollSyncTarget={mainScrollRef}
             onWikiLinkClick={handleWikiLinkNavigate}
+            loadWikiPreview={loadWikiPreview}
             onTagClick={(tag: string) => handleTagClick(tag)}
             documentWide={rightPanelWide}
             wikiTargets={wikiTargets}
@@ -1553,6 +1593,7 @@ const App = () => {
             onActiveHeadingChange={handleActiveHeadingChange}
             scrollSyncTarget={splitScrollRef}
             onWikiLinkClick={handleWikiLinkNavigate}
+            loadWikiPreview={loadWikiPreview}
             onTagClick={(tag: string) => handleTagClick(tag)}
             wikiTargets={wikiTargets}
             resolveNote={resolveNote}
@@ -2068,9 +2109,10 @@ const App = () => {
     { id: 'toggle-ask', title: '问我的笔记（带出处检索问答）', shortcut: 'Cmd+Shift+A', category: 'AI', action: () => setShowAskPanel(prev => !prev) },
     { id: 'toggle-find', title: '查找与替换', shortcut: 'Cmd+F', category: '编辑', action: () => setShowFindReplace(true) },
     { id: 'quick-switch', title: '快速切换文件', shortcut: 'Cmd+P', category: '跳转', action: () => setShowQuickSwitcher(true) },
+    { id: 'random-note', title: '随机打开一篇笔记', category: '跳转', action: handleRandomNote },
     { id: 'open-settings', title: '打开设置', shortcut: 'Cmd+,', category: '设置', action: () => setShowSettings(true) },
     { id: 'welcome-guide', title: '打开新手引导', category: '设置', action: openWelcomeGuide },
-  ], [handleNewNote, handleSave, handleSaveAs, handleCreateDaily, handleOpenFolderDialog, handleExportHtml, handleExportPdf, cycleTheme, closeTab, switchTab, toggleSplit, openWelcomeGuide, closeAllTabs, togglePinTab, handleReopenTab]);
+  ], [handleNewNote, handleSave, handleSaveAs, handleCreateDaily, handleOpenFolderDialog, handleExportHtml, handleExportPdf, cycleTheme, closeTab, switchTab, toggleSplit, openWelcomeGuide, closeAllTabs, togglePinTab, handleReopenTab, handleRandomNote]);
 
   // ☰ 应用菜单（openidea 风格一屏平铺）：条目与命令面板同源（commands），
   // 编辑预定义/窗口/关于等系统项单独补。原生菜单仍挂在窗口上只为驱动快捷键。
@@ -2153,6 +2195,7 @@ const App = () => {
         label: '前往',
         items: [
           cmd('quick-switch', FileText),
+          cmd('random-note', Shuffle),
           sys('command-palette', '命令面板', CommandIcon, () => setShowCommandPalette(true)),
           sep('g1'),
           cmd('prev-tab', ChevronLeft),
@@ -2582,6 +2625,30 @@ const App = () => {
                       <span>{m.title}</span>
                     </div>
                     <div className="backlink-snippet">{m.preview}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {outgoingLinks.length > 0 && (
+              <div className="outgoing-links">
+                <div className="outgoing-head">
+                  <span>出链 {outgoingLinks.length}</span>
+                  <span className="outgoing-head-hint">本篇链接到的笔记</span>
+                </div>
+                {outgoingLinks.map(l => (
+                  <button
+                    key={l.target}
+                    className={`outgoing-item${l.path ? '' : ' ghost'}`}
+                    onClick={() => {
+                      if (l.path) handleOpenFile(l.path);
+                      else showToast(tr('toast', 'noteNotFound').replace('{name}', l.target), 'error');
+                    }}
+                    title={l.path || `${l.target}（还没创建）`}
+                  >
+                    <FileText size={13} />
+                    <span className="outgoing-item-title">{l.path ? l.title : l.target}</span>
+                    {l.embed && <span className="outgoing-badge">嵌入</span>}
+                    {!l.path && <span className="outgoing-badge">未创建</span>}
                   </button>
                 ))}
               </div>

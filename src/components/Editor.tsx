@@ -53,6 +53,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react
 import { electronAPI, errText } from '../lib/electronAPI';
 import { notify } from '../lib/dialogs';
 import { readSearchState } from '../lib/SearchEnhancedExtension';
+import type { WikiPreview } from '../lib/notePreview';
+import { MOD } from '../lib/modifier';
 import type { EditorMode, HeadingItem, NoteStats } from '../types';
 
 import 'katex/dist/katex.min.css';
@@ -91,6 +93,11 @@ interface EditorProps {
   onActiveHeadingChange?: (id: string | null) => void;
   // 点击 wiki-link 时的回调
   onWikiLinkClick?: (href: string) => void;
+  /**
+   * 悬停 wiki-link 时取预览数据（异步、可为 null = 目标不存在 → 显示幽灵提示）。
+   * 不传则整个悬停预览关闭。
+   */
+  loadWikiPreview?: (target: string) => Promise<WikiPreview | null>;
   // 点击标签时的回调
   onTagClick?: (tag: string) => void;
   // 滚动同步目标
@@ -126,6 +133,7 @@ export const Editor = ({
   editorRef,
   onActiveHeadingChange,
   onWikiLinkClick,
+  loadWikiPreview,
   onTagClick,
   scrollSyncTarget,
   documentWide = false,
@@ -135,6 +143,75 @@ export const Editor = ({
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const editorScrollRef = useRef<HTMLDivElement>(null);
+
+  // 双链悬停预览：悬停 350ms 弹出卡片（目标存在显示标题+摘要，不存在显示「还没创建」）。
+  // 卡片是可交互浮层，鼠标进卡片不消失；离开链接与卡片 150ms 后收起。
+  const [wikiHover, setWikiHover] = useState<{
+    target: string; rect: { left: number; top: number; bottom: number };
+    data: WikiPreview | null; loading: boolean;
+  } | null>(null);
+  const hoverTimerRef = useRef<number>(0);
+  const unhoverTimerRef = useRef<number>(0);
+  const hoverSeqRef = useRef(0);
+  const loadWikiPreviewRef = useRef(loadWikiPreview);
+  loadWikiPreviewRef.current = loadWikiPreview;
+
+  const findLinkTarget = (el: EventTarget | null): string | null => {
+    const node = el as HTMLElement | null;
+    if (!node || typeof node.closest !== 'function') return null;
+    const linkEl = node.closest('[data-type="wiki-link"], [data-wiki-target]') as HTMLElement | null;
+    if (!linkEl) return null;
+    return linkEl.getAttribute('data-href')?.split('#')[0].split('|')[0].trim()
+      || linkEl.getAttribute('data-wiki-target')
+      || null;
+  };
+
+  const scheduleHideWikiHover = useCallback(() => {
+    window.clearTimeout(unhoverTimerRef.current);
+    unhoverTimerRef.current = window.setTimeout(() => setWikiHover(null), 150);
+  }, []);
+
+  const handleEditorMouseOut = useCallback((e: React.MouseEvent) => {
+    if (!findLinkTarget(e.target)) return;
+    const related = e.relatedTarget as HTMLElement | null;
+    if (related?.closest?.('.wiki-hover-card')) return;
+    window.clearTimeout(hoverTimerRef.current);
+    scheduleHideWikiHover();
+  }, [scheduleHideWikiHover]);
+
+  useEffect(() => () => {
+    window.clearTimeout(hoverTimerRef.current);
+    window.clearTimeout(unhoverTimerRef.current);
+  }, []);
+
+  // 切换笔记（点击双链跳转 / 换标签）时收起旧卡：它锚的是上一篇里的链接坐标
+  useEffect(() => {
+    window.clearTimeout(hoverTimerRef.current);
+    window.clearTimeout(unhoverTimerRef.current);
+    setWikiHover(null);
+  }, [noteId]);
+
+  const handleEditorMouseOver = useCallback((e: React.MouseEvent) => {
+    if (!loadWikiPreviewRef.current) return;
+    const target = findLinkTarget(e.target);
+    if (!target) return;
+    const el = e.target as HTMLElement;
+    window.clearTimeout(unhoverTimerRef.current);
+    window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      const linkEl = el.closest('[data-type="wiki-link"], [data-wiki-target]') as HTMLElement | null;
+      if (!linkEl) return;
+      const r = linkEl.getBoundingClientRect();
+      const seq = ++hoverSeqRef.current;
+      setWikiHover({ target, rect: { left: r.left, top: r.top, bottom: r.bottom }, data: null, loading: true });
+      void loadWikiPreviewRef.current!(target).then(data => {
+        // 期间又悬停了别的链接：这份迟到的结果不能覆盖新的
+        if (hoverSeqRef.current === seq) setWikiHover(prev => (prev && prev.target === target ? { ...prev, data, loading: false } : prev));
+      }).catch(() => {
+        if (hoverSeqRef.current === seq) setWikiHover(prev => (prev && prev.target === target ? { ...prev, loading: false } : prev));
+      });
+    }, 350);
+  }, []);
 
   // 图片点击预览
   const handleEditorClick = useCallback((e: React.MouseEvent) => {
@@ -648,7 +725,7 @@ export const Editor = ({
   if (!editor) return null;
 
   return (
-    <div className={`editor-container ${documentWide ? 'is-wide' : ''}`} onClick={handleEditorClick}>
+    <div className={`editor-container ${documentWide ? 'is-wide' : ''}`} onClick={handleEditorClick} onMouseOver={handleEditorMouseOver} onMouseOut={handleEditorMouseOut}>
       <Toolbar
         editor={editor}
         onEmojiClick={() => setShowEmojiPicker(!showEmojiPicker)}
@@ -712,6 +789,36 @@ export const Editor = ({
         <div className="lightbox-overlay" onClick={() => setLightboxSrc(null)}>
           <img className="lightbox-image" src={lightboxSrc} alt="图片预览" />
           <button className="lightbox-close" onClick={() => setLightboxSrc(null)} title="关闭" aria-label="关闭图片预览">✕</button>
+        </div>
+      )}
+      {/* 双链悬停预览卡：锚在链接下方，底部空间不够就翻到上方；fixed 定位不受编辑器滚动容器裁切 */}
+      {wikiHover && (
+        <div
+          className="wiki-hover-card"
+          role="tooltip"
+          style={{
+            left: Math.min(wikiHover.rect.left, Math.max(8, window.innerWidth - 360)),
+            ...(wikiHover.rect.bottom + 170 > window.innerHeight
+              ? { bottom: window.innerHeight - wikiHover.rect.top + 6 }
+              : { top: wikiHover.rect.bottom + 6 }),
+          }}
+          onMouseEnter={() => window.clearTimeout(unhoverTimerRef.current)}
+          onMouseLeave={scheduleHideWikiHover}
+        >
+          <div className="wiki-hover-title">{wikiHover.target}</div>
+          {wikiHover.loading ? (
+            <div className="wiki-hover-body">读取中…</div>
+          ) : wikiHover.data === null ? (
+            <div className="wiki-hover-body wiki-hover-missing">这篇笔记还没创建</div>
+          ) : (
+            <>
+              {wikiHover.data.title && wikiHover.data.title !== wikiHover.target && (
+                <div className="wiki-hover-sub">{wikiHover.data.title}</div>
+              )}
+              <div className="wiki-hover-body">{wikiHover.data.excerpt || '（正文为空）'}</div>
+              <div className="wiki-hover-hint">{MOD}+点击 打开</div>
+            </>
+          )}
         </div>
       )}
     </div>

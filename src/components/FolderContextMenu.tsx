@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderPlus, FileText, Trash2, Edit3, FolderInput, ChevronRight, Folder, Star, StarOff } from 'lucide-react';
+import { FolderPlus, FileText, Trash2, Edit3, FolderInput, ChevronRight, Folder, Star, StarOff, FolderSearch, Copy } from 'lucide-react';
 import { useClampedMenuPos } from '../lib/useClampedMenuPos';
 import { useKeyboard } from '../hooks/useKeyboard';
 import type { KeyboardShortcut } from '../lib/keyboardShortcuts';
@@ -29,6 +29,10 @@ interface FolderContextMenuProps {
   /** 收藏（置顶）：只在文件行上有意义；不传则不显示这一项 */
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
+  /** 在系统文件管理器中定位（show_in_folder）；不传则不显示 */
+  onReveal?: () => void;
+  /** 把绝对路径复制到剪贴板；不传则不显示 */
+  onCopyPath?: () => void;
 }
 
 interface MenuItem {
@@ -55,6 +59,8 @@ export const FolderContextMenu = ({
   onMoveTo,
   isFavorite,
   onToggleFavorite,
+  onReveal,
+  onCopyPath,
 }: FolderContextMenuProps) => {
   const [moveOpen, setMoveOpen] = React.useState(false);
   // 子菜单展开会长高，位置要跟着重新收进视口，所以把展开态和内容条数一起当 key
@@ -105,9 +111,15 @@ export const FolderContextMenu = ({
         action: onToggleFavorite,
       });
     }
+    if (onReveal) {
+      items.push({ key: 'reveal', label: '在文件管理器中显示', icon: <FolderSearch size={16} />, action: onReveal });
+    }
     items.push({ key: 'rename', label: label('重命名'), icon: <Edit3 size={16} />, action: onRename });
     if (onMoveTo) {
       items.push({ key: 'move', label: '移到文件夹', icon: <FolderInput size={16} />, action: openMove, hasSubmenu: true });
+    }
+    if (onCopyPath) {
+      items.push({ key: 'copy-path', label: '复制路径', icon: <Copy size={16} />, action: onCopyPath });
     }
     // 分隔线放在删除前：把破坏性动作和上面的常规动作隔开，少一次手滑。
     // 文件项不写"删除笔记"：树里 .txt/.png 同样能右键，叫"笔记"对不上（文件夹那侧仍带类型，避免和"移到文件夹"混）

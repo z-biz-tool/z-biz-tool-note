@@ -85,6 +85,8 @@ interface Translations {
     moveFailed: string;
     listFolderFailed: string;
     rootFolder: string;
+    revealFailed: string;
+    noOtherNotes: string;
   };
   settings: {
     title: string;
@@ -284,6 +286,8 @@ const translations: Record<Language, Translations> = {
       moveFailed: 'Move failed: {err}',
       listFolderFailed: 'Cannot list the folder',
       rootFolder: 'the root folder',
+      revealFailed: 'Cannot reveal in file manager: {err}',
+      noOtherNotes: 'No other notes to open randomly',
     },
     settings: {
       title: 'Settings',
@@ -481,6 +485,8 @@ const translations: Record<Language, Translations> = {
       moveFailed: '移动失败: {err}',
       listFolderFailed: '无法列出文件夹',
       rootFolder: '根目录',
+      revealFailed: '在文件管理器中显示失败: {err}',
+      noOtherNotes: '没有其它可以随机打开的笔记',
     },
     settings: {
       title: '设置',

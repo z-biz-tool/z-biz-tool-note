@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { FileItem, Note, RecentFile, Tag } from '../types';
 import { useFileOperations } from '../hooks/useFileOperations';
-import { electronAPI, mustSucceed as must } from '../lib/electronAPI';
+import { electronAPI, errText, mustSucceed as must } from '../lib/electronAPI';
 import { searchNotes } from '../lib/searchIndex';
 import { confirmDialog, notify, promptDialog } from '../lib/dialogs';
 import { displayName, isMarkdownPath } from '../lib/fileTypes';
@@ -633,6 +633,27 @@ export const Sidebar = ({
     setContextMenu(null);
   };
 
+  /** 在系统文件管理器中定位文件（后端 show_in_folder；浏览器演示区明确告知不可用） */
+  const handleRevealInFolder = async (item: FileItem) => {
+    setContextMenu(null);
+    try {
+      must(await electronAPI.invoke('open-file-in-finder', item.path));
+    } catch (err) {
+      notify(tr('toast', 'revealFailed').replace('{err}', errText(err)), 'error');
+    }
+  };
+
+  const handleCopyPath = (item: FileItem) => {
+    setContextMenu(null);
+    navigator.clipboard.writeText(item.path).then(
+      () => notify(`已复制路径：${item.path}`, 'success'),
+      (e) => {
+        console.warn('[note] 复制路径失败:', e);
+        notify('复制失败，请手动复制', 'error');
+      },
+    );
+  };
+
   const handleRecentClick = (file: RecentFile) => {
     // 也走 App 的分发：最近列表里可能有 .txt / .png，自己 readFile 拼 Note 会丢掉 fileType，
     // 于是图片、代码被当成 markdown 塞进编辑器（树里点同一个文件却是对的，两边不一致）
@@ -1130,6 +1151,8 @@ export const Sidebar = ({
           onMoveTo={handleMoveTo}
           isFavorite={contextMenu.item?.isFile ? isFavoritePath(contextMenu.item.path) : undefined}
           onToggleFavorite={contextMenu.item?.isFile ? () => handleToggleFavorite(contextMenu.item!) : undefined}
+          onReveal={contextMenu.item ? () => { void handleRevealInFolder(contextMenu.item!); } : undefined}
+          onCopyPath={contextMenu.item ? () => handleCopyPath(contextMenu.item!) : undefined}
         />
       )}
 

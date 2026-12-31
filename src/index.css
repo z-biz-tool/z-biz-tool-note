@@ -4186,3 +4186,52 @@ textarea:focus-visible {
   font-size: 11.5px; font-weight: 600; color: var(--text-muted);
 }
 .unlinked-head-hint { font-weight: 400; font-size: 11px; opacity: 0.8; }
+
+/* ---------- 双链悬停预览卡（fixed 浮层，锚在链接下方/上方） ---------- */
+.wiki-hover-card {
+  position: fixed;
+  z-index: 900;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  pointer-events: auto;
+}
+.wiki-hover-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px; word-break: break-word; }
+.wiki-hover-sub { font-size: 11.5px; color: var(--text-muted); margin-bottom: 4px; }
+.wiki-hover-body { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow: hidden; }
+.wiki-hover-missing { color: var(--text-muted); font-style: italic; }
+.wiki-hover-hint { margin-top: 6px; font-size: 11px; color: var(--text-muted); opacity: 0.85; }
+
+/* ---------- 反向链接面板：出链分区 ---------- */
+.outgoing-links {
+  flex: 0 0 auto;
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 6px 4px 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.outgoing-head {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 4px 6px 6px;
+  font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+}
+.outgoing-head-hint { font-weight: 400; font-size: 11px; opacity: 0.8; }
+.outgoing-item {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none; background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12.5px; color: var(--text-primary);
+  transition: background 0.12s ease;
+}
+.outgoing-item:hover { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+.outgoing-item.ghost { color: var(--text-muted); font-style: italic; }
+.outgoing-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outgoing-badge { flex: none; font-size: 10.5px; color: var(--text-muted); }
