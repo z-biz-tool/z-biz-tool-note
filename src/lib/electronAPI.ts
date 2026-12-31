@@ -6,7 +6,8 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { sanitizeExport } from './sanitize';
 import { promptDialog } from './dialogs';
 import { isMarkdownPath, kindOf } from './fileTypes';
-import { extractTagsSmart, extractTitle, stripFrontmatter } from './frontmatter';
+import { extractAliasesSmart, extractTagsSmart, extractTitle, stripFrontmatter } from './frontmatter';
+import { normalizeNoteSummaries } from './noteSummary';
 import { Marked } from 'marked';
 
 // 不能用全局 marked：@tiptap/markdown 在初始化时对这个共享实例 marked.use(...) 注册了自己的
@@ -298,6 +299,7 @@ function demoNoteSummaries() {
       title: extractTitle(content),
       tags: extractTagsSmart(content),
       links: [...content.matchAll(/\[\[([^\]]+)\]\]/g)].map(m => m[1].trim()),
+      aliases: extractAliasesSmart(content),
     };
   });
 }
@@ -970,7 +972,10 @@ export const electronAPI = {
         }
         case 'read-all-notes': {
           const notes = await invoke<any[]>('read_all_notes', { dir: args[0] });
-          return { success: true, notes };
+          // Rust NoteSummary 是 snake_case（file_path），而 App 的 refreshKnowledgeIndex 读的是
+          // filePath —— 不归一化的话每条摘要都被 `if (!n.filePath) return;` 静默丢掉：
+          // 桌面端图谱为空、标签挂的是 undefined 路径。与 find-backlinks 同一条归一化约定。
+          return { success: true, notes: normalizeNoteSummaries(notes) };
         }
         case 'find-backlinks': {
           const result = await invoke<any[]>('find_backlinks', { dir: args[0], noteTitle: args[1], notePath: args[2] });

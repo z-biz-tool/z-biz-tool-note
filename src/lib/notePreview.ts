@@ -8,6 +8,8 @@
 export interface WikiLinkRef {
   /** 目标笔记名（已去掉 #锚点 与 |别名） */
   target: string;
+  /** `[[目标#锚点]]` 里 `#` 之后的部分（没有则为空串）；`^block-id` 也在这里 */
+  anchor: string;
   /** 是否是嵌入形式 `![[...]]` */
   embed: boolean;
 }
@@ -22,6 +24,13 @@ export interface WikiPreview {
 
 function normalizeTarget(inner: string): string {
   return inner.split('|')[0].split('#')[0].trim();
+}
+
+/** `目标#锚点` 的锚点部分（`|` 之后是别名，不要）；没有 `#` 返回空串 */
+export function wikiLinkAnchor(inner: string): string {
+  const beforeAlias = inner.split('|')[0];
+  const hash = beforeAlias.indexOf('#');
+  return hash < 0 ? '' : beforeAlias.slice(hash + 1).trim();
 }
 
 function fenceMarkerOf(trimmed: string): string | null {
@@ -56,7 +65,7 @@ export function extractWikiLinks(markdown: string): WikiLinkRef[] {
       const target = normalizeTarget(m[2]);
       if (!target || seen.has(target)) continue;
       seen.add(target);
-      out.push({ target, embed: m[1] === '!' });
+      out.push({ target, anchor: wikiLinkAnchor(m[2]), embed: m[1] === '!' });
     }
   }
   return out;

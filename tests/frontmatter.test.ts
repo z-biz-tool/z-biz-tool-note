@@ -385,6 +385,23 @@ test("`tags:`（空值）读成空串，会 fallback 正文标签", () => {
   assert.deepEqual(extractTagsSmart("---\ntags:\n---\n#x"), ["x"]);
 });
 
+/* ───────────────────────── extractAliasesSmart ───────────────────────── */
+
+const extractAliasesSmart = fm.extractAliasesSmart;
+
+test("extractAliasesSmart：内联列表 / 块列表 / 单值都能读，引号剥掉并去重", () => {
+  assert.deepEqual(extractAliasesSmart("---\naliases: [首页, home]\n---\n正文"), ["首页", "home"]);
+  assert.deepEqual(extractAliasesSmart("---\naliases:\n  - 首页\n  - \"home\"\n---\n"), ["首页", "home"]);
+  assert.deepEqual(extractAliasesSmart("---\naliases: home\n---\n"), ["home"]);
+  assert.deepEqual(extractAliasesSmart("---\naliases: [a, 'a']\n---\n"), ["a"]);
+});
+
+test("extractAliasesSmart：没有 frontmatter 或没有 aliases 字段时是空数组", () => {
+  assert.deepEqual(extractAliasesSmart("# 标题\n正文 aliases: [x]"), []);
+  assert.deepEqual(extractAliasesSmart("---\ntags: [a]\n---\n"), []);
+  assert.deepEqual(extractAliasesSmart("---\naliases: []\n---\n"), []);
+});
+
 test("正文标签排序输出，并剥掉两头的括号/逗号/感叹号", () => {
   assert.deepEqual(extractTagsSmart("先 #b 后 #a\n( #c) , #a"), ["a", "b", "c"]);
 });

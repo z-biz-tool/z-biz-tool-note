@@ -148,6 +148,12 @@ pub fn extract_tags(content: &str) -> Vec<String> {
 /// `tags:` + 空行 + `- reading`（合法 YAML，只是中间多了空行），
 /// 之前这里把空行当列表结束，于是编辑一次标签就全丢了。
 fn frontmatter_tags(block: &str) -> Vec<String> {
+    frontmatter_list(block, "tags:")
+}
+
+/// 读 frontmatter 里某个列表字段（`tags:` / `aliases:`），三种写法都认：
+/// `key: [a, b]`、`key: a`、`key:` + 后续 `- a` 列表；空行跳过（编辑器存一次会重排出空行）。
+fn frontmatter_list(block: &str, key: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut in_list = false;
     for line in block.lines() {
@@ -164,7 +170,7 @@ fn frontmatter_tags(block: &str) -> Vec<String> {
                 None => in_list = false,
             }
         }
-        let Some(raw) = trimmed.strip_prefix("tags:") else {
+        let Some(raw) = trimmed.strip_prefix(key) else {
             continue;
         };
         let raw = raw.trim();
@@ -178,6 +184,15 @@ fn frontmatter_tags(block: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// 提取别名：只认 frontmatter 的 `aliases:`（与前端 `extractAliasesSmart` 同口径）。
+///
+/// 别名用来让 `[[别名]]` 解析到笔记本身（对齐 Obsidian）：正文里没有别名语法，
+/// 所以不像标签那样有正文兜底。值的形状（内联列表/块列表/单值/引号）与 tags 共用一套解析。
+pub fn extract_aliases(content: &str) -> Vec<String> {
+    let (block, _) = split_frontmatter(content).unwrap_or(("", content));
+    frontmatter_list(block, "aliases:")
 }
 
 fn push_tag(out: &mut Vec<String>, raw: &str) {
@@ -392,6 +407,31 @@ mod tests {
         // frontmatter 里的 `# …` 是 YAML 注释，不能当标签
         let src = "---\ntitle: x   # 这不是标签\n---\n正文 #work\n";
         assert_eq!(extract_tags(src), vec!["work"]);
+    }
+
+    #[test]
+    fn aliases_from_frontmatter_all_shapes() {
+        // 内联列表 / 块列表（编辑器重排后会多空行）/ 单值 / 引号 / 去重
+        assert_eq!(
+            extract_aliases("---\naliases: [首页, home]\n---\n正文\n"),
+            vec!["首页", "home"]
+        );
+        assert_eq!(
+            extract_aliases("---\naliases:\n\n  - 首页\n  - \"home\"\n---\n"),
+            vec!["首页", "home"]
+        );
+        assert_eq!(extract_aliases("---\naliases: home\n---\n"), vec!["home"]);
+        assert_eq!(
+            extract_aliases("---\naliases: [a, 'a', a]\n---\n"),
+            vec!["a"]
+        );
+    }
+
+    #[test]
+    fn aliases_only_from_frontmatter() {
+        // 正文里的 `aliases:` 不是元数据；没有 frontmatter 就是空
+        assert!(extract_aliases("aliases: [x]\n正文\n").is_empty());
+        assert!(extract_aliases("---\ntags: [a]\n---\n").is_empty());
     }
 
     #[test]

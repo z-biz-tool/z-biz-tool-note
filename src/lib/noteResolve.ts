@@ -42,12 +42,20 @@ function stripMdExt(name: string): string {
 }
 
 /**
- * 按笔记名在清单里找文件路径；找不到返回 null。
+ * 按笔记名在清单里找文件路径；找不到再查别名表（frontmatter aliases）；都没有返回 null。
  *
- * @param files  当前笔记库的文件清单（App 的 `allFiles`）
- * @param target 笔记名，可以带 `#锚点` / `|别名`（内部会归一化）
+ * 先按文件名/路径匹配、再查别名：一篇笔记同时有"文件名 = 某别名"的另一篇笔记时，
+ * 直接的 `[[文件名]]` 永远优先，别名不会把明确的名字引用抢走。
+ *
+ * @param files       当前笔记库的文件清单（App 的 `allFiles`）
+ * @param target      笔记名，可以带 `#锚点` / `|别名`（内部会归一化）
+ * @param aliasToPath 小写别名 → 文件路径（buildAliasMap 生成）；不传则只按名字找
  */
-export function resolveNotePath(files: NoteFileLike[], target: string): string | null {
+export function resolveNotePath(
+  files: NoteFileLike[],
+  target: string,
+  aliasToPath?: ReadonlyMap<string, string>,
+): string | null {
   const t = normalizeNoteTarget(target);
   if (!t) return null;
   const list = files || [];
@@ -59,5 +67,25 @@ export function resolveNotePath(files: NoteFileLike[], target: string): string |
       (f?.path?.endsWith(`/${t}.markdown`) ?? false)
     );
   });
-  return hit?.path ?? null;
+  if (hit?.path) return hit.path;
+  // 别名大小写不敏感：`[[home]]` 与 aliases: [Home] 算同一个
+  return aliasToPath?.get(t.toLowerCase()) ?? null;
+}
+
+/**
+ * 从摘要（{filePath, aliases}）建「小写别名 → 路径」表。
+ * 同一个别名被多篇笔记声明时保留先出现的那篇（按传入顺序，调用方给的是遍历顺序）。
+ */
+export function buildAliasMap(
+  entries: Array<{ filePath?: string; aliases?: string[] }>,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const e of entries) {
+    if (!e?.filePath) continue;
+    for (const raw of e.aliases || []) {
+      const key = String(raw).trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, e.filePath);
+    }
+  }
+  return map;
 }

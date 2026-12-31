@@ -654,6 +654,43 @@ export const Sidebar = ({
     );
   };
 
+  /** 复制 `[[笔记名]]` 双链文本（只对 markdown 笔记有意义：其它文件不是双链目标） */
+  const handleCopyWikiLink = (item: FileItem) => {
+    setContextMenu(null);
+    const link = `[[${displayName(item.path)}]]`;
+    navigator.clipboard.writeText(link).then(
+      () => notify(`已复制双链：${link}`, 'success'),
+      (e) => {
+        console.warn('[note] 复制双链失败:', e);
+        notify('复制失败，请手动复制', 'error');
+      },
+    );
+  };
+
+  /** 同目录生成副本：`xxx 副本.md`，重名则 `xxx 副本 2.md`…；写入后刷新文件树 */
+  const handleDuplicate = async (item: FileItem) => {
+    setContextMenu(null);
+    try {
+      const src = must(await electronAPI.invoke('read-file', item.path));
+      const content = typeof src.content === 'string' ? src.content : '';
+      const dir = pathDirname(item.path);
+      const ext = pathExtname(item.path);
+      const base = pathBasename(item.path).slice(0, pathBasename(item.path).length - ext.length);
+      let name = `${base} 副本${ext}`;
+      let n = 1;
+      while (await electronAPI.invoke('file-exists', pathJoin(dir, name))) {
+        name = `${base} 副本 ${++n}${ext}`;
+      }
+      const target = pathJoin(dir, name);
+      must(await electronAPI.invoke('write-text-file', target, content));
+      loadFileTree(currentDir);
+      onRefresh?.();
+      notify(`已生成副本「${displayName(name)}」`, 'success');
+    } catch (err) {
+      notify(`生成副本失败: ${errText(err)}`, 'error');
+    }
+  };
+
   const handleRecentClick = (file: RecentFile) => {
     // 也走 App 的分发：最近列表里可能有 .txt / .png，自己 readFile 拼 Note 会丢掉 fileType，
     // 于是图片、代码被当成 markdown 塞进编辑器（树里点同一个文件却是对的，两边不一致）
@@ -1153,6 +1190,8 @@ export const Sidebar = ({
           onToggleFavorite={contextMenu.item?.isFile ? () => handleToggleFavorite(contextMenu.item!) : undefined}
           onReveal={contextMenu.item ? () => { void handleRevealInFolder(contextMenu.item!); } : undefined}
           onCopyPath={contextMenu.item ? () => handleCopyPath(contextMenu.item!) : undefined}
+          onCopyWikiLink={contextMenu.item?.isFile && isMarkdownPath(contextMenu.item.path) ? () => handleCopyWikiLink(contextMenu.item!) : undefined}
+          onDuplicate={contextMenu.item?.isFile && isMarkdownPath(contextMenu.item.path) ? () => { void handleDuplicate(contextMenu.item!); } : undefined}
         />
       )}
 

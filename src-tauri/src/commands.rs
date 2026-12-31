@@ -8,7 +8,9 @@ use crate::atomic_write::{atomic_write, atomic_write_str};
 
 // 标题/标签/双链的提取只有 extract.rs 一份实现：commands.rs 里曾经复制过三个同名私有函数，
 // 索引（rebuild_index / note_updated）走 extract.rs、侧栏摘要走复制品，改一处漏一处。
-use crate::extract::{extract_links, extract_tags, extract_title, find_unlinked_mentions};
+use crate::extract::{
+    extract_aliases, extract_links, extract_tags, extract_title, find_unlinked_mentions,
+};
 
 /// 允许的临时目录根：`/tmp` 与各平台的 `std::env::temp_dir()`。
 ///
@@ -913,6 +915,9 @@ pub struct NoteSummary {
     pub title: String,
     pub tags: Vec<String>,
     pub links: Vec<String>,
+    /// frontmatter 里的 aliases：让 `[[别名]]` 也能解析到这篇笔记
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 /// 反向链接条目
@@ -984,6 +989,7 @@ pub async fn write_file(
     let title = extract_title(&content);
     let tags = extract_tags(&content).join(",");
     let links = extract_links(&content).join(",");
+    let aliases = extract_aliases(&content).join(",");
 
     let _ = app.emit(
         "note-updated",
@@ -992,6 +998,7 @@ pub async fn write_file(
             "title": title,
             "tags": tags,
             "links": links,
+            "aliases": aliases,
         }),
     );
 
@@ -1410,6 +1417,7 @@ fn read_all_notes_recursive(
                     .unwrap_or_default(),
                 tags: Vec::new(),
                 links: Vec::new(),
+                aliases: Vec::new(),
             });
             continue;
         }
@@ -1418,12 +1426,14 @@ fn read_all_notes_recursive(
             let title = extract_title(&content);
             let tags = extract_tags(&content);
             let links = extract_links(&content);
+            let aliases = extract_aliases(&content);
 
             results.push(NoteSummary {
                 file_path: path.to_string_lossy().to_string(),
                 title,
                 tags,
                 links,
+                aliases,
             });
         }
     }

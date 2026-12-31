@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderPlus, FileText, Trash2, Edit3, FolderInput, ChevronRight, Folder, Star, StarOff, FolderSearch, Copy } from 'lucide-react';
+import { FolderPlus, FileText, Trash2, Edit3, FolderInput, ChevronRight, Folder, Star, StarOff, FolderSearch, Copy, CopyPlus, Link2 } from 'lucide-react';
 import { useClampedMenuPos } from '../lib/useClampedMenuPos';
 import { useKeyboard } from '../hooks/useKeyboard';
 import type { KeyboardShortcut } from '../lib/keyboardShortcuts';
@@ -33,6 +33,10 @@ interface FolderContextMenuProps {
   onReveal?: () => void;
   /** 把绝对路径复制到剪贴板；不传则不显示 */
   onCopyPath?: () => void;
+  /** 把 `[[笔记名]]` 双链文本复制到剪贴板；不传则不显示 */
+  onCopyWikiLink?: () => void;
+  /** 生成副本（同目录写一份「xxx 副本.md」）；不传则不显示 */
+  onDuplicate?: () => void;
 }
 
 interface MenuItem {
@@ -61,6 +65,8 @@ export const FolderContextMenu = ({
   onToggleFavorite,
   onReveal,
   onCopyPath,
+  onCopyWikiLink,
+  onDuplicate,
 }: FolderContextMenuProps) => {
   const [moveOpen, setMoveOpen] = React.useState(false);
   // 子菜单展开会长高，位置要跟着重新收进视口，所以把展开态和内容条数一起当 key
@@ -120,6 +126,12 @@ export const FolderContextMenu = ({
     }
     if (onCopyPath) {
       items.push({ key: 'copy-path', label: '复制路径', icon: <Copy size={16} />, action: onCopyPath });
+    }
+    if (onCopyWikiLink) {
+      items.push({ key: 'copy-wikilink', label: '复制双链', icon: <Link2 size={16} />, action: onCopyWikiLink });
+    }
+    if (onDuplicate) {
+      items.push({ key: 'duplicate', label: '生成副本', icon: <CopyPlus size={16} />, action: onDuplicate });
     }
     // 分隔线放在删除前：把破坏性动作和上面的常规动作隔开，少一次手滑。
     // 文件项不写"删除笔记"：树里 .txt/.png 同样能右键，叫"笔记"对不上（文件夹那侧仍带类型，避免和"移到文件夹"混）

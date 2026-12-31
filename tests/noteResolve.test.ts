@@ -14,7 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { resolveNotePath, normalizeNoteTarget } = await import("../src/lib/noteResolve.ts");
+const { resolveNotePath, normalizeNoteTarget, buildAliasMap } = await import("../src/lib/noteResolve.ts");
 
 const FILES = [
   { name: "Code", path: "/vault/Code.md" },
@@ -49,6 +49,31 @@ test("归一化：锚点与别名都砍掉", () => {
   assert.equal(normalizeNoteTarget("目标#锚点|别名"), "目标");
   assert.equal(normalizeNoteTarget("  目标  "), "目标");
   assert.equal(normalizeNoteTarget(""), "");
+});
+
+test("别名解析：[[别名]] 命中声明了 aliases 的笔记（大小写不敏感）", () => {
+  const aliasMap = buildAliasMap([
+    { filePath: "/vault/Code.md", aliases: ["Home", "首页"] },
+    { filePath: "/vault/sub/Note.md", aliases: ["页面"] },
+  ]);
+  assert.equal(resolveNotePath(FILES, "首页", aliasMap), "/vault/Code.md");
+  assert.equal(resolveNotePath(FILES, "home", aliasMap), "/vault/Code.md");
+  assert.equal(resolveNotePath(FILES, "页面#锚点", aliasMap), "/vault/sub/Note.md");
+  assert.equal(buildAliasMap([{ filePath: "/x.md", aliases: ["A", "a"] }]).get("a"), "/x.md");
+});
+
+test("别名解析：明确的名字引用永远优先于别名", () => {
+  // 有一篇笔记叫 Note，另一篇把 Note 当别名声明了：[[Note]] 仍解析到叫 Note 的那篇
+  const aliasMap = buildAliasMap([{ filePath: "/vault/Code.md", aliases: ["Note"] }]);
+  assert.equal(resolveNotePath(FILES, "Note", aliasMap), "/vault/sub/Note.md");
+  // 别名冲突时先出现的那篇赢
+  const clash = buildAliasMap([
+    { filePath: "/vault/Code.md", aliases: ["x"] },
+    { filePath: "/vault/sub/Note.md", aliases: ["x"] },
+  ]);
+  assert.equal(resolveNotePath(FILES, "x", clash), "/vault/Code.md");
+  // 不传别名表时行为与之前一致
+  assert.equal(resolveNotePath(FILES, "首页"), null);
 });
 
 /**

@@ -688,16 +688,16 @@ export const Editor = ({
   }, [editor]);
 
   /**
-   * 按文字内容定位一段（问笔记的引用回跳用）。
+   * 按文字内容定位一段（问笔记的引用回跳 / 双链 `[[笔记#标题]]` 锚点跳转用）。
    *
-   * 引用锚点是「片段首句前 24 字」，但编辑器里的文本带着 Markdown 记号
+   * 锚点是「片段首句前 24 字」或标题文字，但编辑器里的文本带着 Markdown 记号
    * （**加粗**、`代码`、[[双链]]），直接 includes 会匹配不上 —— 所以两边
-   * 都做一次「去记号」再比。找不到就什么都不做：宁可没反应，也不要跳错位置。
+   * 都做一次「去记号」再比。返回是否找到：找不到不跳错位置，调用方决定要不要提示。
    */
-  const revealText = useCallback((needle: string) => {
-    if (!editor || !needle) return;
+  const revealText = useCallback((needle: string): boolean => {
+    if (!editor || !needle) return false;
     const target = needle.replace(/#\d+$/, '').replace(/[*`~[\]#>]/g, '');
-    if (!target) return;
+    if (!target) return false;
     let found: number | null = null;
     editor.state.doc.descendants((node, pos) => {
       if (found !== null) return false;
@@ -710,8 +710,21 @@ export const Editor = ({
       return true;
     });
     if (found !== null) {
-      editor.chain().setTextSelection(found + 1).scrollIntoView().run();
+      editor.chain().setTextSelection(found + 1).run();
+      // 显式把目标滚到视口中部：PM 的 scrollIntoView 依赖最近可滚动祖先的布局坐标，
+      // 实测在后台/隐藏 webview 里不生效（选区已设但 scrollTop 纹丝不动）。
+      const domPos = editor.view.domAtPos(found + 1);
+      const el = (domPos.node.nodeType === 3 ? domPos.node.parentElement : domPos.node) as HTMLElement | null;
+      const scroller = editor.view.dom.closest('.editor-scroll') as HTMLElement | null;
+      if (el && scroller) {
+        const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - scroller.clientHeight / 3;
+        scroller.scrollTop = Math.max(0, top);
+      } else {
+        editor.commands.scrollIntoView();
+      }
+      return true;
     }
+    return false;
   }, [editor]);
 
   // Expose jumpToHeading / revealText via ref

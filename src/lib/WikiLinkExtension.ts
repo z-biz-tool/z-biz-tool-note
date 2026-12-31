@@ -45,10 +45,14 @@ export function buildWikiLinkDecorations(doc: any): DecorationSet {
     while ((m = WIKI_LINK_RE.exec(node.text))) {
       const target = parseWikiLinkTarget(m[1]);
       if (!target) continue;
+      // 完整 href（保留 #锚点）单独存一份：跳转要靠它定位锚点，
+      // data-wiki-target 仍是裁掉锚点后的目标名（悬停预览/旧逻辑用它）。
+      const rawHref = m[1].split('|')[0].trim();
       decorations.push(
         Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
           class: 'wiki-link wiki-link-plain',
           'data-wiki-target': target,
+          'data-wiki-href': rawHref,
           // 普通点击留给"移动光标"，跳转要 Cmd/Ctrl+点击，见下方 handleClick
           title: modKeys(`Cmd+点击 跳转到「${target}」`),
         })
@@ -214,20 +218,20 @@ export const WikiLink = Node.create<WikiLinkOptions>({
             const linkEl = target.closest('[data-type="wiki-link"]') as HTMLElement | null;
             if (linkEl) {
               // 必须优先读 href：[[目标|别名]] 的 data-text 是别名，用别名去找笔记会跳错
+              // 传原始 href（保留 #锚点）：App 端自己会裁目标名，还要靠锚点定位标题
               const raw = linkEl.getAttribute('data-href') || linkEl.getAttribute('href') || '';
-              const name = parseWikiLinkTarget(raw);
-              if (name && onNavigate) {
+              if (raw && onNavigate) {
                 event.preventDefault();
-                onNavigate(name);
+                onNavigate(raw);
                 return true;
               }
               return false;
             }
 
-            // 2b) 纯文本形态：从 decorations 的 data-wiki-target 拿目标
+            // 2b) 纯文本形态：从 decorations 的 data-wiki-href 拿完整目标（含 #锚点）
             const plainEl = target.closest('[data-wiki-target]') as HTMLElement | null;
             if (plainEl && onNavigate) {
-              const name = plainEl.getAttribute('data-wiki-target') || '';
+              const name = plainEl.getAttribute('data-wiki-href') || plainEl.getAttribute('data-wiki-target') || '';
               if (name) {
                 event.preventDefault();
                 onNavigate(name);

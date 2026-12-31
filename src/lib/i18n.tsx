@@ -87,6 +87,7 @@ interface Translations {
     rootFolder: string;
     revealFailed: string;
     noOtherNotes: string;
+    anchorNotFound: string;
   };
   settings: {
     title: string;
@@ -288,6 +289,7 @@ const translations: Record<Language, Translations> = {
       rootFolder: 'the root folder',
       revealFailed: 'Cannot reveal in file manager: {err}',
       noOtherNotes: 'No other notes to open randomly',
+      anchorNotFound: 'Anchor "{anchor}" not found in this note',
     },
     settings: {
       title: 'Settings',
@@ -487,6 +489,7 @@ const translations: Record<Language, Translations> = {
       rootFolder: '根目录',
       revealFailed: '在文件管理器中显示失败: {err}',
       noOtherNotes: '没有其它可以随机打开的笔记',
+      anchorNotFound: '这篇笔记里没找到「{anchor}」对应的位置',
     },
     settings: {
       title: '设置',

@@ -99,6 +99,7 @@ export function useNoteUpdated(onUpdate: (summary: {
   title: string;
   tags: string[];
   links: string[];
+  aliases: string[];
 }) => void): void {
   const cbRef = useRef(onUpdate);
   cbRef.current = onUpdate;
@@ -114,12 +115,14 @@ export function useNoteUpdated(onUpdate: (summary: {
       title: string;
       tags: string;
       links: string;
+      aliases?: string;
     }>('note-updated', e => {
       cbRef.current({
         file_path: e.payload.file_path,
         title: e.payload.title,
         tags: e.payload.tags ? e.payload.tags.split(',').filter(Boolean) : [],
         links: e.payload.links ? e.payload.links.split(',').filter(Boolean) : [],
+        aliases: e.payload.aliases ? e.payload.aliases.split(',').filter(Boolean) : [],
       });
     }).then(u => {
       // 防止组件已卸载但 listen() 才返回导致 listener 泄漏

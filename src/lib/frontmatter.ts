@@ -306,6 +306,22 @@ export function extractTagsSmart(raw: string): string[] {
   return inlineTags(content);
 }
 
+/**
+ * 提取别名：只认 frontmatter 的 `aliases:`（数组或单值）。
+ * 口径与 Rust `extract::extract_aliases` 一致，改一边要同步另一边。
+ */
+export function extractAliasesSmart(raw: string): string[] {
+  const fromFront = parseFrontmatter(raw).data.aliases;
+  if (Array.isArray(fromFront)) {
+    return Array.from(new Set(fromFront.map(s => sanitizeAlias(String(s))).filter(Boolean)));
+  }
+  if (typeof fromFront === 'string' && fromFront) {
+    const v = sanitizeAlias(fromFront);
+    return v ? [v] : [];
+  }
+  return [];
+}
+
 /** Rust `is_alphanumeric` 的对应物：字母、数字、连字符、下划线都留，标点/括号/引号才剥
  *  （下划线必须留：`#_private` 的 `_` 是合法标签首字符，剥掉就与首字符判定自相矛盾） */
 const TAG_KEEP = /[\p{L}\p{N}_-]/u;

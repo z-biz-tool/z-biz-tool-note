@@ -23,8 +23,8 @@ import { orderPinnedFirst, remapTabPins } from './lib/tabPins';
 import { recordRecentFile } from './lib/recentFiles';
 import { recordRecentFolder } from './lib/recentFolders';
 import { parseWikiLinkTarget } from './lib/WikiLinkExtension';
-import { resolveNotePath } from './lib/noteResolve';
-import { excerptMarkdown, extractWikiLinks, type WikiPreview } from './lib/notePreview';
+import { buildAliasMap, resolveNotePath } from './lib/noteResolve';
+import { excerptMarkdown, extractWikiLinks, wikiLinkAnchor, type WikiPreview } from './lib/notePreview';
 import { runAiStream } from './lib/aiStream';
 import { rebuildIndex, indexNote, unindexNote } from './lib/searchIndex';
 import { loadAiConfigFromStores, saveAiConfigToStores, DEFAULT_AI_CONFIG } from './lib/aiSecrets';
@@ -221,11 +221,11 @@ const App = () => {
     const t = window.setTimeout(() => setLoadingOverlayVisible(true), 250);
     return () => window.clearTimeout(t);
   }, [isLoading]);
-  // 知识图谱索引：路径 -> { 标题, 首标签, [[双链]] 原始目标 }。
+  // 知识图谱索引：路径 -> { 标题, 首标签, [[双链]] 原始目标, 别名 }。
   // 全量重建（refreshKnowledgeIndex）与单篇增量（note-updated 事件）都只写这份索引，
   // 图谱的节点/边由下方 useMemo 派生（解析标题 → 路径，未解析目标变幽灵节点），
   // 不再平行维护 nodes/links 两份状态（旧增量路径把原始标题当节点 id 写进去，图会悄悄错）。
-  const [graphIndex, setGraphIndex] = useState<Record<string, { title: string; tag?: string; links: string[] }>>({});
+  const [graphIndex, setGraphIndex] = useState<Record<string, { title: string; tag?: string; links: string[]; aliases: string[] }>>({});
   const [showKnowledgeGraph, setShowKnowledgeGraph] = useState(false);
 
   // Knowledge management state
@@ -254,7 +254,7 @@ const App = () => {
   const [showAskPanel, setShowAskPanel] = useState(false);
   const [ragStatus, setRagStatus] = useState<{ notes: number; chunks: number } | null>(null);
   // 引用回跳：先开文件，等目标笔记真正加载后再让编辑器滚到锚点
-  const pendingAnchorRef = useRef<{ path: string; anchor: string } | null>(null);
+  const pendingAnchorRef = useRef<{ path: string; anchor: string; quiet?: boolean } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   // 会议纪要弹窗（选音频 → 转写 + 结构化 → 预览/存笔记）
   const [showMeetingMinutes, setShowMeetingMinutes] = useState(false);
@@ -663,14 +663,15 @@ const App = () => {
       .sort((a, b) => b.count - a.count);
     setTags(tagList);
 
-    // Graph 索引：路径 → 标题/首标签/原始双链目标。节点/边在 useMemo 里派生。
-    const nextGraphIndex: Record<string, { title: string; tag?: string; links: string[] }> = {};
+    // Graph 索引：路径 → 标题/首标签/原始双链目标/别名。节点/边在 useMemo 里派生。
+    const nextGraphIndex: Record<string, { title: string; tag?: string; links: string[]; aliases: string[] }> = {};
     notes.forEach(n => {
       if (!n.filePath) return;
       nextGraphIndex[n.filePath] = {
         title: n.title,
         tag: (n.tags?.[0] as string) || undefined,
         links: n.links || [],
+        aliases: n.aliases || [],
       };
     });
     setGraphIndex(nextGraphIndex);
@@ -1102,6 +1103,7 @@ const App = () => {
         title: summary.title,
         tag: summary.tags[0] || undefined,
         links: summary.links,
+        aliases: summary.aliases || [],
       },
     }));
     // 标签也按单篇重算：口径与 refreshKnowledgeIndex 一致（count = 挂了这篇的笔记数）
@@ -1391,37 +1393,81 @@ const App = () => {
     return () => { alive = false; };
   }, [currentDir]);
 
-  /** 引用回跳：先打开（或聚焦）目标笔记，锚点存进 ref 等内容加载后兑现 */
+  // 引用回跳：先打开（或聚焦）目标笔记，锚点存进 ref 等内容加载后兑现
   const handleAskReveal = useCallback((path: string, anchor: string) => {
-    pendingAnchorRef.current = { path, anchor };
+    pendingAnchorRef.current = { path, anchor, quiet: true };
     handleSearchResultOpen(path);
   }, [handleSearchResultOpen]);
 
   // 锚点兑现：等目标笔记成为当前笔记、Tiptap 完成首帧渲染后再定位。
-  // 120ms 是渲染余量而不是猜的时序 —— contentReady 由 currentNote 变化驱动，
-  // 这里的 setTimeout 只解决「同一次提交里编辑器还没挂完」的窗口。
+  // 不能只等一个固定 120ms：大文档刚 setContent 时编辑器还没挂完（editorRef 还没暴露
+  // revealText），定时器一过就跳过 ⇒ 既没跳转也没提示。改成每 100ms 重试，最多 ~1.5s；
+  // 编辑器就绪后 revealText 返回是否找到，找不到（非 quiet）给一句提示。
   useEffect(() => {
     const pending = pendingAnchorRef.current;
     if (!pending || !currentNote) return;
     if (currentNote.filePath !== pending.path) return;
-    const t = setTimeout(() => {
-      editorRef.current?.revealText?.(pending.anchor);
+    let attempts = 0;
+    let timer: number;
+    const tryReveal = () => {
+      if (pendingAnchorRef.current !== pending) return; // 已被新的锚点请求替换
+      const fn = editorRef.current?.revealText;
+      if (typeof fn !== 'function') {
+        if (++attempts <= 15) timer = window.setTimeout(tryReveal, 100);
+        else pendingAnchorRef.current = null;
+        return;
+      }
+      const ok = fn(pending.anchor) as boolean;
+      if (ok === false && !pending.quiet) {
+        showToast(tr('toast', 'anchorNotFound').replace('{anchor}', pending.anchor), 'info');
+      }
       pendingAnchorRef.current = null;
-    }, 120);
-    return () => clearTimeout(t);
+    };
+    timer = window.setTimeout(tryReveal, 120);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentNote]);
+
+  // 别名表：小写别名 → 文件路径（来自图谱索引里各篇的 frontmatter aliases）
+  const aliasMap = useMemo(() => buildAliasMap(
+    Object.entries(graphIndex).map(([filePath, e]) => ({ filePath, aliases: e.aliases })),
+  ), [graphIndex]);
+
+  // 目标标签已经激活时（currentNote 不会变 → 兑现 effect 不重跑）直接定位当前编辑器
+  const handleRevealOnCurrent = useCallback((anchor: string) => {
+    window.setTimeout(() => {
+      const ok = editorRef.current?.revealText?.(anchor);
+      if (ok === false) showToast(tr('toast', 'anchorNotFound').replace('{anchor}', anchor), 'info');
+    }, 60);
+  }, [showToast]);
 
   const handleWikiLinkNavigate = useCallback((href: string) => {
     const t = parseWikiLinkTarget(href);
     if (!t) return;
-    const existing = openTabsRef.current.find(x => x.title === t);
-    if (existing) { setActiveTabId(existing.id); return; }
-    // 「笔记名 → 文件路径」走唯一真源（noteResolve）：双链与嵌入共用，
-    // 两个功能不可能再解析到两个不同的存储去。
-    const path = resolveNotePath(allFiles, t);
-    if (path) handleOpenFile(path);
-    else showToast(tr('toast', 'noteNotFound').replace('{name}', t), 'error');
-  }, [allFiles, handleOpenFile, showToast]);
+    const anchor = wikiLinkAnchor(href);
+    // 「笔记名 → 文件路径」走唯一真源（noteResolve）：双链与嵌入共用；
+    // 第三参别名表让 `[[别名]]` 也能解析到声明了 aliases 的笔记。
+    const path = resolveNotePath(allFiles, t, aliasMap);
+    const existing = path
+      ? openTabsRef.current.find(x => x.filePath === path)
+      : openTabsRef.current.find(x => x.title === t);
+    if (existing) {
+      if (anchor && existing.filePath) {
+        // 目标就是当前标签：currentNote 不变，effect 不会重跑，直接定位；
+        // 不写 pendingAnchorRef —— 否则之后切走再切回来，effect 会拿旧锚点再跳一次
+        if (activeTabIdRef.current === existing.id) void handleRevealOnCurrent(anchor);
+        else pendingAnchorRef.current = { path: existing.filePath, anchor };
+      }
+      setActiveTabId(existing.id);
+      return;
+    }
+    if (path) {
+      if (anchor) pendingAnchorRef.current = { path, anchor };
+      void handleOpenFile(path);
+    } else {
+      showToast(tr('toast', 'noteNotFound').replace('{name}', t), 'error');
+    }
+  }, [allFiles, aliasMap, handleOpenFile, handleRevealOnCurrent, showToast]);
 
   // 随机打开一篇笔记（灵感/回顾）：排除当前这篇，避免「随机」点了等于没点
   const handleRandomNote = useCallback(() => {
@@ -1434,10 +1480,10 @@ const App = () => {
     void handleOpenFile(pick.path);
   }, [allFiles, currentNote?.filePath, handleOpenFile, showToast]);
 
-  // `[[` 补全的候选：目录里的 markdown 笔记名。allFiles 的 name 在 refreshFileList 里
-  // 就已经去掉了 .md/.markdown（它同时也是 handleWikiLinkNavigate 的比对键），
-  // 所以"是不是 markdown"只能看 path——用 name 判扩展名会一条都筛不出来。
-  // 排掉当前这篇：给自己建双链没意义，还占掉了最想要的第一行。
+  // `[[` 补全的候选：目录里的 markdown 笔记名 + frontmatter 里的别名（现在都能被双链解析到）。
+  // allFiles 的 name 在 refreshFileList 里就已经去掉了 .md/.markdown（它同时也是
+  // handleWikiLinkNavigate 的比对键），所以"是不是 markdown"只能看 path——
+  // 用 name 判扩展名会一条都筛不出来。排掉当前这篇：给自己建双链没意义。
   const wikiTargets = useMemo(() => {
     const cur = currentNote?.filePath || '';
     const seen = new Set<string>();
@@ -1445,22 +1491,23 @@ const App = () => {
       if (!/\.(md|markdown)$/i.test(f.path || '')) continue;
       if (f.path === cur) continue;
       if (f.name) seen.add(f.name);
+      for (const a of graphIndex[f.path]?.aliases || []) seen.add(a);
     }
     return [...seen];
-  }, [allFiles, currentNote?.filePath]);
+  }, [allFiles, currentNote?.filePath, graphIndex]);
 
   // 嵌入块 `![[名字]]` 解析用的函数 —— **与双链 `[[名字]]` 同一条真源**
   // （noteResolve.resolveNotePath）。原来嵌入走的是上一代架构的
   // `~/.z-note/notes/{id}.md` ⇒ 界面永远显示「找不到这篇笔记」。
   const resolveNote = useCallback(
-    (target: string) => resolveNotePath(allFiles, target),
-    [allFiles],
+    (target: string) => resolveNotePath(allFiles, target, aliasMap),
+    [allFiles, aliasMap],
   );
 
   // 双链悬停预览：目标存在 → 读标题 + 摘要（打开着的标签优先取内存正文，未保存的编辑也算数）；
   // 解析不到路径 → null，由卡片显示「还没创建」。读盘失败不冒充幽灵。
   const loadWikiPreview = useCallback(async (target: string): Promise<WikiPreview | null> => {
-    const path = resolveNotePath(allFiles, target);
+    const path = resolveNotePath(allFiles, target, aliasMap);
     if (!path) return null;
     const open = openTabsRef.current.find(t => t.filePath === path);
     const title = open?.title || displayName(path);
@@ -1471,18 +1518,18 @@ const App = () => {
     } catch {
       return { exists: true, path, title, excerpt: '' };
     }
-  }, [allFiles, readFile]);
+  }, [allFiles, aliasMap, readFile]);
 
   // 出链：当前笔记正文里的全部 [[双链]]（口径同 Rust extract_links），带解析结果。
   // 只在反链面板打开时才扫全文：每敲一个字都全量正则一遍大文档不划算
   const outgoingLinks = useMemo(() => {
     if (!currentNote || !showBacklinks) return [];
     return extractWikiLinks(currentNote.content).map(l => {
-      const path = resolveNotePath(allFiles, l.target);
+      const path = resolveNotePath(allFiles, l.target, aliasMap);
       const title = path ? (displayName(path) || l.target) : l.target;
-      return { target: l.target, embed: l.embed, path, title };
+      return { target: l.target, anchor: l.anchor, embed: l.embed, path, title };
     });
-  }, [currentNote, allFiles, showBacklinks]);
+  }, [currentNote, allFiles, aliasMap, showBacklinks]);
 
   const handleOpenFolder = useCallback((dirPath: string) => {
     if (dirPath) {
@@ -2640,13 +2687,15 @@ const App = () => {
                     key={l.target}
                     className={`outgoing-item${l.path ? '' : ' ghost'}`}
                     onClick={() => {
-                      if (l.path) handleOpenFile(l.path);
+                      // 走双链导航：别名解析 + `#锚点` 跳标题与编辑器里点击同一条路径
+                      if (l.path) handleWikiLinkNavigate(l.anchor ? `${l.target}#${l.anchor}` : l.target);
                       else showToast(tr('toast', 'noteNotFound').replace('{name}', l.target), 'error');
                     }}
-                    title={l.path || `${l.target}（还没创建）`}
+                    title={l.path ? (l.anchor ? `${l.path}#${l.anchor}` : l.path) : `${l.target}（还没创建）`}
                   >
                     <FileText size={13} />
                     <span className="outgoing-item-title">{l.path ? l.title : l.target}</span>
+                    {l.anchor && <span className="outgoing-badge">#{l.anchor}</span>}
                     {l.embed && <span className="outgoing-badge">嵌入</span>}
                     {!l.path && <span className="outgoing-badge">未创建</span>}
                   </button>

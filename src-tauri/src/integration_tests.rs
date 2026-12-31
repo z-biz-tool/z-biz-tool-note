@@ -651,6 +651,27 @@ fn unlinked_mentions_finds_plain_text_mentions() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 摘要要带 frontmatter 的 aliases：前端拿它让 `[[别名]]` 解析到这篇笔记。
+#[tokio::test]
+async fn note_summary_carries_aliases() {
+    let dir = tempdir();
+    atomic_write_str(
+        &dir.join("Home.md"),
+        "---\naliases:\n  - 首页\n  - start\n---\n# Home\n\n正文\n",
+    )
+    .unwrap();
+    let dir_str = dir.to_string_lossy().to_string();
+    let summaries = crate::commands::read_all_notes(dir_str)
+        .await
+        .expect("read_all_notes");
+    let home = summaries
+        .iter()
+        .find(|s| s.file_path.ends_with("Home.md"))
+        .expect("缺 Home.md 摘要");
+    assert_eq!(home.aliases, vec!["首页", "start"]);
+    let _ = fs::remove_dir_all(&dir);
+}
 /// 修复前标签面板被代码碎片淹没：色号 #0000ff、shell 注释 #0、#include、
 /// `000;\n` 这类代码碎块全被当成标签。规则：
 /// ① 代码围栏内的 # 一律不算；② # 后首字符必须是字母/汉字/下划线；③ # 后带空格是标题。
