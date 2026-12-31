@@ -8,7 +8,7 @@ use crate::atomic_write::{atomic_write, atomic_write_str};
 
 // 标题/标签/双链的提取只有 extract.rs 一份实现：commands.rs 里曾经复制过三个同名私有函数，
 // 索引（rebuild_index / note_updated）走 extract.rs、侧栏摘要走复制品，改一处漏一处。
-use crate::extract::{extract_links, extract_tags, extract_title};
+use crate::extract::{extract_links, extract_tags, extract_title, find_unlinked_mentions};
 
 /// 允许的临时目录根：`/tmp` 与各平台的 `std::env::temp_dir()`。
 ///
@@ -1563,6 +1563,86 @@ fn find_backlinks_recursive(
     }
 
     Ok(())
+}
+
+/// 未链接提及的一条：谁在正文里提到了本篇标题（纯文本）、但没有用 [[双链]] 包起来
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct UnlinkedMentionEntry {
+    pub file_path: String,
+    pub title: String,
+    pub preview: String,
+}
+
+/// 查找未链接提及：标题以纯文本出现在哪些笔记里，但还没被 `[[ ]]` 链接。
+///
+/// 候选优先走 FTS 索引（按标题搜，取前 60 篇），只读这几个文件——不整树逐篇读盘。
+/// 索引无命中（没建过索引/纯中文长标题没入库）时退回整树扫描，篇数封顶 300，
+/// 避免在万篇工作区里做一次全量读盘。
+#[tauri::command]
+pub async fn find_unlinked_mentions_cmd(
+    dir: String,
+    note_title: String,
+    note_path: String,
+    index: tauri::State<'_, IndexStore>,
+) -> Result<Vec<UnlinkedMentionEntry>, String> {
+    validate_path(&dir)?;
+    if !note_path.is_empty() {
+        validate_path(&note_path)?;
+    }
+    let index = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        find_unlinked_mentions_blocking(&dir, &note_title, &note_path, &index)
+    })
+    .await
+    .map_err(|e| format!("未链接提及搜索失败: {}", e))?
+}
+
+/// find_unlinked_mentions_cmd 的可测实现（命令层只是 State 壳）。
+pub(crate) fn find_unlinked_mentions_blocking(
+    dir: &str,
+    note_title: &str,
+    note_path: &str,
+    index: &IndexStore,
+) -> Result<Vec<UnlinkedMentionEntry>, String> {
+    let title = note_title.trim();
+    if title.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(matches) = index.search(title, 60) {
+        for m in matches {
+            if m.file_path != note_path && !candidates.contains(&m.file_path) {
+                candidates.push(m.file_path);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        scan_md_recursive(&PathBuf::from(dir), &mut seen).ok();
+        let mut all: Vec<String> = seen.into_iter().filter(|p| p != note_path).collect();
+        all.sort();
+        all.truncate(300);
+        candidates = all;
+    }
+    let mut out: Vec<UnlinkedMentionEntry> = Vec::new();
+    for path in candidates {
+        if out.len() >= 20 {
+            break;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let previews = find_unlinked_mentions(&content, title);
+        if previews.is_empty() {
+            continue;
+        }
+        out.push(UnlinkedMentionEntry {
+            file_path: path,
+            title: extract_title(&content),
+            preview: previews[0].clone(),
+        });
+    }
+    Ok(out)
 }
 
 /// AI聊天代理：转发请求到 AI 服务商。

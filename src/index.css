@@ -4119,3 +4119,70 @@ textarea:focus-visible {
 /* 代码查看器软换行：开启后长行折行，行内代码区不再撑宽整页 */
 .code-viewer-pre.wrap .code-viewer-line { white-space: pre-wrap; }
 .code-viewer-pre.wrap .code-viewer-code { word-break: break-word; overflow-wrap: anywhere; }
+
+/* ---------- 版本历史：对比当前（行级 diff） ---------- */
+.version-preview-bar {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 10px;
+}
+.version-compare-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: transparent; color: var(--text-secondary);
+  font-size: 11.5px; cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.version-compare-btn:hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
+.version-compare-btn.active {
+  background: var(--accent-soft-strong); color: var(--accent-color); border-color: transparent;
+}
+.version-diff-stat { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono, monospace); }
+.version-diff {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.version-diff-line { display: flex; gap: 8px; padding: 0 10px; white-space: pre-wrap; word-break: break-word; }
+.version-diff-sign { flex: none; width: 10px; text-align: center; color: var(--text-muted); user-select: none; }
+.version-diff-text { flex: 1; min-width: 0; }
+.version-diff-line.add { background: color-mix(in srgb, #16a34a 12%, transparent); color: var(--text-primary); }
+.version-diff-line.add .version-diff-sign { color: #16a34a; }
+.version-diff-line.del { background: color-mix(in srgb, #dc2626 10%, transparent); color: var(--text-primary); }
+.version-diff-line.del .version-diff-sign { color: #dc2626; }
+.version-diff-line.same { color: var(--text-secondary); }
+
+/* ---------- 标签行内「重命名」按钮（悬停显形，与文件树 ⋮ 同款交互） ---------- */
+.tag-tree-item { position: relative; }
+.tag-tree-item .tag-row-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; flex: none;
+  border-radius: 4px;
+  color: var(--text-muted);
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.tag-tree-item:hover .tag-row-action,
+.tag-tree-item:focus-within .tag-row-action { opacity: 1; pointer-events: auto; }
+.tag-row-action:hover { background: color-mix(in srgb, var(--text-primary) 10%, transparent); color: var(--text-primary); }
+.tag-tree-item.active .tag-row-action { color: rgba(255,255,255,0.85); }
+.tag-tree-item.active .tag-row-action:hover { background: rgba(255,255,255,0.2); color: #fff; }
+
+/* ---------- 反向链接面板：未链接提及分区 ---------- */
+.unlinked-mentions {
+  flex: 0 0 auto;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 6px 4px 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.unlinked-head {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 4px 6px 6px;
+  font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+}
+.unlinked-head-hint { font-weight: 400; font-size: 11px; opacity: 0.8; }

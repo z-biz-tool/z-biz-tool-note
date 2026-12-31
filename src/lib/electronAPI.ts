@@ -383,6 +383,66 @@ function demoBacklinks(dir: unknown, noteTitle: unknown, notePath: unknown) {
   return out;
 }
 
+// 未链接提及（浏览器演示区版）：标题以纯文本出现、但没被 [[ ]] 包住。
+// 口径对齐 Rust extract::find_unlinked_mentions：跳代码围栏、词边界、[[ ]] 区间内不算。
+function demoUnlinkedMentions(dir: unknown, noteTitle: unknown, notePath: unknown) {
+  const title = String(noteTitle ?? '').trim();
+  const self = String(notePath ?? '');
+  const root = String(dir ?? '');
+  const out: { noteId: string; title: string; preview: string }[] = [];
+  if (!title) return out;
+  const isWord = (c: string | undefined) => !!c && /[\p{L}\p{N}_]/u.test(c);
+  for (const filePath of demoFs().files) {
+    if (!isMarkdownPath(filePath)) continue;
+    if (root && filePath !== root && !filePath.startsWith(`${root}/`)) continue;
+    if (filePath === self) continue;
+    const content = demoContentOf(filePath);
+    let fenceOpen: string | null = null;
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trimStart();
+      const marker = /^(`+|~+)/.exec(trimmed)?.[1] ?? '';
+      if (fenceOpen) {
+        if (marker === fenceOpen && trimmed.slice(marker.length).trim() === '') fenceOpen = null;
+        continue;
+      }
+      if (marker) { fenceOpen = marker; continue; }
+      if (!line.includes(title)) continue;
+      // 本行 [[...]] 区间
+      const spans: Array<[number, number]> = [];
+      let from = 0;
+      while (true) {
+        const s = line.indexOf('[[', from);
+        if (s < 0) break;
+        const e = line.indexOf(']]', s + 2);
+        if (e < 0) break;
+        spans.push([s, e]);
+        from = e + 2;
+      }
+      let hit = false;
+      let idx = line.indexOf(title);
+      while (idx >= 0) {
+        const before = idx > 0 ? line[idx - 1] : undefined;
+        const after = line[idx + title.length];
+        if (!isWord(before) && !isWord(after) && !spans.some(([s, e]) => idx > s && idx < e)) {
+          hit = true;
+          break;
+        }
+        idx = line.indexOf(title, idx + 1);
+      }
+      if (hit) {
+        const chars = [...line];
+        out.push({
+          noteId: filePath,
+          title: extractTitle(content),
+          preview: chars.length > 100 ? `${chars.slice(0, 100).join('')}…` : line,
+        });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 // 将 Rust FileEntry 的 snake_case 字段（is_dir/is_file）归一化为前端 FileItem 的 camelCase 字段（isDirectory/isFile）。
 // 单层列目录时 children 为空数组，转为 undefined 以便 Sidebar 通过 !file.children 触发按需加载
 function normalizeFileEntry(entry: any): any {
@@ -565,6 +625,8 @@ export const electronAPI = {
           return { success: true, notes: demoNoteSummaries() };
         case 'find-backlinks':
           return { success: true, backlinks: demoBacklinks(args[0], args[1], args[2]) };
+        case 'find-unlinked-mentions':
+          return { success: true, mentions: demoUnlinkedMentions(args[0], args[1], args[2]) };
         case 'read-note':
           return { success: true, content: demoNoteById(args[0]) };
         // 笔记图库（notes_dir/images）是 Tauri 侧的东西，演示区的正文一律以 base64 存，
@@ -919,6 +981,15 @@ export const electronAPI = {
             preview: bl.preview,
           }));
           return { success: true, backlinks };
+        }
+        case 'find-unlinked-mentions': {
+          const result = await invoke<any[]>('find_unlinked_mentions_cmd', { dir: args[0], noteTitle: args[1], notePath: args[2] });
+          const mentions = (result || []).map((m: any) => ({
+            noteId: m.file_path,
+            title: m.title,
+            preview: m.preview,
+          }));
+          return { success: true, mentions };
         }
         // 嵌入块的数据源。以前是组件里裸调 invoke('read_note')：浏览器模式恒抛，
         // Tauri 模式又把"库里没这篇"吞成空串，于是两种模式各渲染出一种空白。

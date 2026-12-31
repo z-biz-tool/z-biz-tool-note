@@ -279,6 +279,8 @@ pub fn run() {
             commands::search_in_files,
             commands::read_all_notes,
             commands::find_backlinks,
+            // 未链接提及（标题以纯文本出现但还没 [[链接]] 的笔记）
+            commands::find_unlinked_mentions_cmd,
             commands::ai_chat,
             commands::ai_chat_stream,
             // AI 服务商预设 / 取模型 / 测连接（设置页用；预设是单一事实源，

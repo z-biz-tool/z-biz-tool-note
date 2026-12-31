@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderPlus, FileText, Trash2, Edit3, FolderInput, ChevronRight, Folder } from 'lucide-react';
+import { FolderPlus, FileText, Trash2, Edit3, FolderInput, ChevronRight, Folder, Star, StarOff } from 'lucide-react';
 import { useClampedMenuPos } from '../lib/useClampedMenuPos';
 import { useKeyboard } from '../hooks/useKeyboard';
 import type { KeyboardShortcut } from '../lib/keyboardShortcuts';
@@ -26,6 +26,9 @@ interface FolderContextMenuProps {
   /** 展开子菜单时才去递归列目录：工作区可能上万文件，右键一次就全量遍历不划算 */
   onOpenMove?: () => void;
   onMoveTo?: (dirPath: string) => void;
+  /** 收藏（置顶）：只在文件行上有意义；不传则不显示这一项 */
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
 }
 
 interface MenuItem {
@@ -50,6 +53,8 @@ export const FolderContextMenu = ({
   moveTargets,
   onOpenMove,
   onMoveTo,
+  isFavorite,
+  onToggleFavorite,
 }: FolderContextMenuProps) => {
   const [moveOpen, setMoveOpen] = React.useState(false);
   // 子菜单展开会长高，位置要跟着重新收进视口，所以把展开态和内容条数一起当 key
@@ -92,6 +97,14 @@ export const FolderContextMenu = ({
   }
   if (type === 'file' || type === 'folder') {
     const label = (t: string) => (type === 'folder' ? `${t}文件夹` : t);
+    if (type === 'file' && onToggleFavorite) {
+      items.push({
+        key: 'favorite',
+        label: isFavorite ? '取消收藏' : '收藏',
+        icon: isFavorite ? <StarOff size={16} /> : <Star size={16} />,
+        action: onToggleFavorite,
+      });
+    }
     items.push({ key: 'rename', label: label('重命名'), icon: <Edit3 size={16} />, action: onRename });
     if (onMoveTo) {
       items.push({ key: 'move', label: '移到文件夹', icon: <FolderInput size={16} />, action: openMove, hasSubmenu: true });

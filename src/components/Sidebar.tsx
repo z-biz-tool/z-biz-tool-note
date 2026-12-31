@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Folder, FileText, Search, Plus, ChevronRight, ChevronDown,
   Clock, Files, Hash, Settings, Sparkles, Calendar, X, ScanSearch,
-  PanelLeftOpen, PanelLeftClose, MoreVertical, ChevronsDownUp, ChevronsUpDown
+  PanelLeftOpen, PanelLeftClose, MoreVertical, ChevronsDownUp, ChevronsUpDown, Star
 } from 'lucide-react';
 import type { FileItem, Note, RecentFile, Tag } from '../types';
 import { useFileOperations } from '../hooks/useFileOperations';
@@ -11,6 +11,7 @@ import { searchNotes } from '../lib/searchIndex';
 import { confirmDialog, notify, promptDialog } from '../lib/dialogs';
 import { displayName, isMarkdownPath } from '../lib/fileTypes';
 import { clearRecentFiles, formatRecentTime, listRecentFiles, mutateRecentFiles, subscribeRecentFiles } from '../lib/recentFiles';
+import { clearFavorites, isFavoritePath, listFavorites, mutateFavorites, removeFavorite, subscribeFavorites, toggleFavorite, type FavoriteFile } from '../lib/favorites';
 import { FolderContextMenu, MoveTarget } from './FolderContextMenu';
 import { TagsPanel } from './TagsPanel';
 import { modKeys, MOD } from '../lib/modifier';
@@ -69,6 +70,8 @@ interface SidebarProps {
   tags?: Tag[];
   onTagClick?: (tag: string) => void;
   activeTag?: string | null;
+  /** 重命名/合并标签（TagsPanel 行内铅笔按钮触发）：App 负责批量改写文件 */
+  onRenameTag?: (oldTag: string, newTag: string, paths: string[]) => void;
   onOpenSettings?: () => void;
   onOpenAI?: () => void;
   /** 打开「问笔记」面板（RAG 检索问答） */
@@ -79,14 +82,14 @@ interface SidebarProps {
   onToggle?: () => void;
 }
 
-type TabType = 'files' | 'recent' | 'search' | 'tags';
+type TabType = 'files' | 'favorites' | 'recent' | 'search' | 'tags';
 
 /** 单个目录一次最多铺开的子行数；超出部分由「显示全部」按需放开。 */
 const FILE_TREE_ROW_BUDGET = 400;
 
 export const Sidebar = ({
   isOpen, currentDir, currentNote, onOpenFile, onNewNote, onOpenFolder, onRefresh, refreshKey, onRename, onDelete,
-  tags = [], onTagClick, activeTag, onOpenSettings, onOpenAI, onOpenAsk, onCreateDaily, width, onToggle,
+  tags = [], onTagClick, activeTag, onRenameTag, onOpenSettings, onOpenAI, onOpenAsk, onCreateDaily, width, onToggle,
 }: SidebarProps) => {
   const { t: tr } = useI18n();
   const { listFiles, listFilesRecursive, showOpenDialog } = useFileOperations();
@@ -99,6 +102,7 @@ export const Sidebar = ({
   const [treeBudgets, setTreeBudgets] = useState<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>(listRecentFiles);
+  const [favorites, setFavorites] = useState<FavoriteFile[]>(listFavorites);
   const [searchResults, setSearchResults] = useState<Array<{ filePath: string; fileName: string; snippet: string; line: number }>>([]);
   const [loading, setLoading] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; type: 'file' | 'folder' | 'empty'; item?: FileItem } | null>(null);
@@ -119,6 +123,8 @@ export const Sidebar = ({
   // 真源在 lib/recentFiles（App 记、这里读）：谁写都会广播，侧栏只要跟着刷新，
   // 不再自己读写 localStorage、自己拼显示名
   useEffect(() => subscribeRecentFiles(() => setRecentFiles(listRecentFiles())), []);
+  // 收藏同理：改这里读的那份，谁 toggle 都会广播到这一行 state
+  useEffect(() => subscribeFavorites(() => setFavorites(listFavorites())), []);
 
   // ── 子树预览浮层（2026-11-01）──────────────────────────────
   // 侧栏窄、层级一深缩进就吃掉行宽，深处的名字被挤成一条缝。
@@ -438,16 +444,22 @@ export const Sidebar = ({
     }
   };
 
-  /** 路径变了要一起搬的地方：最近列表、目录展开态（重命名与拖拽移动共用一套） */
+  /** 路径变了要一起搬的地方：最近列表、收藏、目录展开态（重命名与拖拽移动共用一套） */
   const remapPaths = (oldPath: string, newPath: string, isDirectory: boolean) => {
     const oldPrefix = oldPath + '/';
     const newPrefix = newPath + '/';
+    const remap = (p: string) => {
+      if (p === oldPath) return newPath;
+      if (isDirectory && p.startsWith(oldPrefix)) return newPrefix + p.slice(oldPrefix.length);
+      return p;
+    };
     mutateRecentFiles(e => {
-      if (e.path === oldPath) return { ...e, path: newPath };
-      if (isDirectory && e.path.startsWith(oldPrefix)) {
-        return { ...e, path: newPrefix + e.path.slice(oldPrefix.length) };
-      }
-      return e;
+      const next = remap(e.path);
+      return next === e.path ? e : { ...e, path: next };
+    });
+    mutateFavorites(e => {
+      const next = remap(e.path);
+      return next === e.path ? e : { ...e, path: next };
     });
     if (!isDirectory) return;
     // 展开态记的是路径：目录改了名不跟着搬，刷新时补齐子节点就会认不出来，整棵子树收起
@@ -600,9 +612,10 @@ export const Sidebar = ({
       must(await electronAPI.invoke('move-to-trash', item.path));
       const gone = item.path;
       const dir = !!item.isDirectory;
-      // 重命名/删除后，「最近打开」里指向旧路径的条目必须跟着改或清掉：
+      // 重命名/删除后，「最近打开」与「收藏」里指向旧路径的条目必须跟着改或清掉：
       // 否则点下去 readFile 失败、界面上没有任何反馈，看起来像应用坏了。
       mutateRecentFiles(e => (e.path === gone || (dir && e.path.startsWith(gone + '/')) ? null : e));
+      mutateFavorites(e => (e.path === gone || (dir && e.path.startsWith(gone + '/')) ? null : e));
       // 交给 App 关掉对应标签：标签还活着的话，2 秒防抖自动保存会把刚进废纸篓的文件写回来
       onDelete?.(gone, dir);
       onRefresh?.();
@@ -611,6 +624,13 @@ export const Sidebar = ({
       console.error('删除失败:', err);
       notify(tr('toast', 'deleteFailed').replace('{err}', String(err)), 'error');
     }
+  };
+
+  // 收藏/取消收藏（右键菜单或 ⋮ 菜单触发）；不改磁盘，只改本地列表
+  const handleToggleFavorite = (item: FileItem) => {
+    const nowFav = toggleFavorite(item.path);
+    notify(nowFav ? `已收藏 ${displayName(item.path)}` : `已取消收藏 ${displayName(item.path)}`, 'success');
+    setContextMenu(null);
   };
 
   const handleRecentClick = (file: RecentFile) => {
@@ -800,6 +820,7 @@ export const Sidebar = ({
           {/* ☰ 应用菜单在自绘标题栏左上角（TitleBar），活动栏从视图切换开始 */}
           {([
             ['files', Files, '文件树', '文件树'],
+            ['favorites', Star, '收藏', '收藏'],
             ['recent', Clock, '最近打开', '最近打开'],
             ['search', Search, modKeys('全文搜索（Cmd+K）'), '全文搜索'],
             ['tags', Hash, '标签', '标签'],
@@ -906,6 +927,54 @@ export const Sidebar = ({
             )}
           </div>
         </>
+      )}
+
+      {activeTab === 'favorites' && (
+        <div className="sidebar-file-list">
+          {favorites.length > 0 && (
+            <div className="sidebar-recent-head">
+              <span>收藏 {favorites.length} 条</span>
+              <button
+                className="sidebar-recent-clear"
+                onClick={() => { clearFavorites(); notify('已清空收藏', 'info'); }}
+                title="清空收藏（不删除笔记文件）"
+                aria-label="清空收藏"
+              >
+                清空
+              </button>
+            </div>
+          )}
+          {favorites.length === 0 ? (
+            <div className="sidebar-empty">
+              <p>还没有收藏的笔记</p>
+              <p className="hint">在文件树里右键笔记 → 「收藏」，常用笔记会固定出现在这里</p>
+            </div>
+          ) : (
+            favorites.map(file => (
+              <div key={file.path} className="sidebar-recent-row">
+                <button
+                  className={`sidebar-file-item ${currentNote?.filePath === file.path ? 'active' : ''}`}
+                  onClick={() => onOpenFile(file.path)}
+                  title={file.path}
+                  style={{ padding: '8px 12px', borderRadius: 8 }}
+                >
+                  <Star size={14} />
+                  <span>{file.name}</span>
+                  <span className="sidebar-item-meta">{formatRecentTime(file.addedAt, now)}</span>
+                </button>
+                {/* 只是取消收藏，不动磁盘上的文件 */}
+                <button
+                  className="sidebar-row-action"
+                  onClick={() => removeFavorite(file.path)}
+                  title="取消收藏（不删除文件）"
+                  aria-label={`取消收藏 ${file.name}`}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
       )}
 
       {activeTab === 'recent' && (
@@ -1041,6 +1110,7 @@ export const Sidebar = ({
             tags={tags}
             onTagClick={(t) => onTagClick?.(t)}
             activeTag={activeTag}
+            onRenameTag={onRenameTag}
           />
         </div>
       )}
@@ -1058,6 +1128,8 @@ export const Sidebar = ({
           moveTargets={moveTargets}
           onOpenMove={prepareMoveTargets}
           onMoveTo={handleMoveTo}
+          isFavorite={contextMenu.item?.isFile ? isFavoritePath(contextMenu.item.path) : undefined}
+          onToggleFavorite={contextMenu.item?.isFile ? () => handleToggleFavorite(contextMenu.item!) : undefined}
         />
       )}
 

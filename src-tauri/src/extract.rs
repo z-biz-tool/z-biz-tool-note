@@ -229,6 +229,88 @@ pub fn extract_links(content: &str) -> Vec<String> {
     links
 }
 
+/// 在正文里找「标题作为**纯文本**出现、但没有被 `[[双链]]` 包住」的行（未链接提及）。
+///
+/// 判定口径：
+/// - 跳过 frontmatter 与代码围栏（``` / ~~~ 内不认，行内代码不管）
+/// - 出现位置必须落在词边界：前后不能是字母/数字/下划线（`Codex` 不算 `Code` 的提及，
+///   中文标题夹在句子中间时，两侧通常是被断为标点的冒号/逗号，照常命中）
+/// - 落在任意 `[[...]]` 区间里的不算（那已经是链接了）
+///
+/// 返回每行一条截断到 100 字的预览；没有命中返回空 vec。
+pub fn find_unlinked_mentions(content: &str, title: &str) -> Vec<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let body = strip_frontmatter(content);
+    let mut out: Vec<String> = Vec::new();
+    let mut fence_open: Option<String> = None;
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        let marker: String = trimmed
+            .chars()
+            .take_while(|c| *c == '`' || *c == '~')
+            .collect();
+        match &fence_open {
+            Some(open) => {
+                if marker == *open && trimmed[marker.len()..].trim().is_empty() {
+                    fence_open = None;
+                }
+                continue;
+            }
+            None => {
+                if !marker.is_empty() {
+                    fence_open = Some(marker);
+                    continue;
+                }
+            }
+        }
+        if !line.contains(title) {
+            continue;
+        }
+        // 本行所有 [[...]] 的区间（字节范围，起点含 '['、终点指向 ']]' 的起点）
+        let mut link_spans: Vec<(usize, usize)> = Vec::new();
+        let mut from = 0usize;
+        while let Some(rel) = line[from..].find("[[") {
+            let start = from + rel;
+            if let Some(end_rel) = line[start + 2..].find("]]") {
+                let end = start + 2 + end_rel;
+                link_spans.push((start, end));
+                from = end + 2;
+            } else {
+                break;
+            }
+        }
+        let mut hit = false;
+        for (idx, _) in line.match_indices(title) {
+            let before = line[..idx].chars().next_back();
+            let after = line[idx + title.len()..].chars().next();
+            let boundary_ok = |c: Option<char>| c.is_none_or(|c| !is_word_char(c));
+            if !boundary_ok(before) || !boundary_ok(after) {
+                continue;
+            }
+            let in_link = link_spans.iter().any(|(s, e)| idx > *s && idx < *e);
+            if in_link {
+                continue;
+            }
+            hit = true;
+            break;
+        }
+        if hit {
+            out.push(if line.chars().count() > 100 {
+                let truncated: String = line.chars().take(100).collect();
+                format!("{}…", truncated)
+            } else {
+                line.to_string()
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +500,54 @@ mod tests {
     fn links_unclosed_ignored() {
         let v = extract_links("oops [[broken");
         assert!(v.is_empty());
+    }
+
+    #[test]
+    fn unlinked_mention_plain_text_found() {
+        let v = find_unlinked_mentions("参考了 Welcome 的结构，后面再补。", "Welcome");
+        assert_eq!(v.len(), 1);
+        assert!(v[0].contains("Welcome"));
+    }
+
+    #[test]
+    fn unlinked_mention_inside_wikilink_excluded() {
+        let v = find_unlinked_mentions("看 [[Welcome]] 和 [[Welcome#小节|别名]]", "Welcome");
+        assert!(v.is_empty(), "已链接的不算未链接提及: {:?}", v);
+    }
+
+    #[test]
+    fn unlinked_mention_word_boundary_respected() {
+        // Codex 不是 Code 的提及
+        let v = find_unlinked_mentions("这里只提到 Codex", "Code");
+        assert!(v.is_empty());
+        // 两侧是空白/标点则算
+        let v2 = find_unlinked_mentions("这里提到 Code。", "Code");
+        assert_eq!(v2.len(), 1);
+    }
+
+    #[test]
+    fn unlinked_mention_code_fence_skipped() {
+        let src = "```\nWelcome\n```\n正文。";
+        assert!(find_unlinked_mentions(src, "Welcome").is_empty());
+    }
+
+    #[test]
+    fn unlinked_mention_frontmatter_skipped() {
+        let src = "---\ntitle: Welcome\n---\n正文没有归属。";
+        assert!(find_unlinked_mentions(src, "Welcome").is_empty());
+    }
+
+    #[test]
+    fn unlinked_mention_cjk_mid_sentence() {
+        let v = find_unlinked_mentions("读书笔记：这篇带 YAML 头，标题取正文第一行。", "读书笔记");
+        assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn unlinked_mention_mixed_linked_and_plain_lines() {
+        let src = "[[Welcome]] 已链接。\n另一行纯文本提到 Welcome 一下。";
+        let v = find_unlinked_mentions(src, "Welcome");
+        assert_eq!(v.len(), 1);
+        assert!(v[0].contains("纯文本"));
     }
 }

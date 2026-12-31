@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Clock, RotateCcw, X } from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { Clock, RotateCcw, X, GitCompare } from 'lucide-react';
 import { electronAPI, mustSucceed, errText } from '../lib/electronAPI';
 import { confirmDialog, notify } from '../lib/dialogs';
+import { diffLines, diffStats } from '../lib/simpleDiff';
 
 interface BackupEntry {
   path: string;
@@ -23,6 +24,32 @@ export default function VersionHistory({ notePath, onRestore, onClose }: Version
   const [loadError, setLoadError] = useState('');
   const [preview, setPreview] = useState<string | null>(null);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  // 对比当前：把选中版本与盘上当前版本做行级 diff（红删绿加）
+  const [compare, setCompare] = useState(false);
+  const [currentContent, setCurrentContent] = useState<string | null>(null);
+
+  // 打开「对比当前」时才读当前盘上内容（读不到就退回普通预览并提示）
+  useEffect(() => {
+    if (!compare || !notePath) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const result = mustSucceed(await electronAPI.invoke('read-file', notePath));
+        if (alive) setCurrentContent(result.content ?? '');
+      } catch (err) {
+        if (!alive) return;
+        setCompare(false);
+        notify(`读取当前版本失败（${errText(err)}）`, 'error');
+      }
+    })();
+    return () => { alive = false; };
+  }, [compare, notePath]);
+
+  // 预览内容 + 当前内容 → diff 行；任一未就绪则 null（退回纯文本预览）
+  const diff = useMemo(() => {
+    if (!compare || preview === null || currentContent === null) return null;
+    return diffLines(preview, currentContent);
+  }, [compare, preview, currentContent]);
 
   // 加载备份列表
   const loadBackups = useCallback(async () => {
@@ -142,7 +169,35 @@ export default function VersionHistory({ notePath, onRestore, onClose }: Version
           </div>
           <div className="version-preview">
             {preview !== null ? (
-              <pre className="version-preview-text">{preview || '（这个版本是空的）'}</pre>
+              <>
+                <div className="version-preview-bar">
+                  <button
+                    className={`version-compare-btn ${compare ? 'active' : ''}`}
+                    onClick={() => setCompare(prev => !prev)}
+                    title="与盘上当前版本对比（红=删除 绿=新增）"
+                    aria-pressed={compare}
+                  >
+                    <GitCompare size={12} /> 对比当前{compare ? '（开）' : ''}
+                  </button>
+                  {diff && (
+                    <span className="version-diff-stat">
+                      +{diffStats(diff).added} / −{diffStats(diff).removed}
+                    </span>
+                  )}
+                </div>
+                {diff ? (
+                  <div className="version-diff" role="list" aria-label="与当前版本的差异">
+                    {diff.map((line, i) => (
+                      <div key={i} className={`version-diff-line ${line.type}`} role="listitem">
+                        <span className="version-diff-sign">{line.type === 'add' ? '+' : line.type === 'del' ? '−' : ' '}</span>
+                        <span className="version-diff-text">{line.text || ' '}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <pre className="version-preview-text">{preview || '（这个版本是空的）'}</pre>
+                )}
+              </>
             ) : (
               <div className="version-preview-empty">选择一个版本查看内容</div>
             )}

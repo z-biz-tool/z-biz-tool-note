@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { Hash, ChevronRight, ChevronDown, Folder, Search } from 'lucide-react';
+import { Hash, ChevronRight, ChevronDown, Folder, Search, Pencil } from 'lucide-react';
 import type { Tag } from '../types';
+import { promptDialog } from '../lib/dialogs';
+import { sanitizeTag } from '../lib/frontmatter';
 import {
   MAX_VISIBLE_TAGS,
   buildTagTree,
@@ -14,9 +16,11 @@ interface TagsPanelProps {
   tags: Tag[];
   onTagClick: (tag: string) => void;
   activeTag?: string | null;
+  /** 重命名/合并标签：传出旧名、新名、以及要改写的笔记路径（含子树） */
+  onRenameTag?: (oldTag: string, newTag: string, paths: string[]) => void;
 }
 
-export const TagsPanel = React.memo(({ tags, onTagClick, activeTag }: TagsPanelProps) => {
+export const TagsPanel = React.memo(({ tags, onTagClick, activeTag, onRenameTag }: TagsPanelProps) => {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
   const [showAll, setShowAll] = useState(false);
@@ -52,6 +56,33 @@ export const TagsPanel = React.memo(({ tags, onTagClick, activeTag }: TagsPanelP
       else next.add(path);
       return next;
     });
+  };
+
+  // 重命名/合并标签：同名保存 = 合并到已有标签；子树（old/child）一起改名
+  const handleRename = async (e: React.MouseEvent, tagPath: string) => {
+    e.stopPropagation();
+    if (!onRenameTag) return;
+    const input = await promptDialog({
+      title: '重命名标签',
+      message: `"${tagPath}" 及它的子标签会在所有笔记里一起改名；改成已有的标签名 = 合并。`,
+      defaultValue: tagPath,
+      confirmText: '重命名',
+      validate: v => {
+        const s = sanitizeTag(v);
+        if (!s) return '标签名不能为空';
+        if (s === tagPath) return '和原名一样';
+        return null;
+      },
+    });
+    if (input === null) return;
+    const next = sanitizeTag(input);
+    if (!next || next === tagPath) return;
+    const paths = Array.from(new Set(
+      tags
+        .filter(t => t.name === tagPath || t.name.startsWith(tagPath + '/'))
+        .flatMap(t => t.notes),
+    ));
+    onRenameTag(tagPath, next, paths);
   };
 
   if (tags.length === 0) {
@@ -118,6 +149,17 @@ export const TagsPanel = React.memo(({ tags, onTagClick, activeTag }: TagsPanelP
                   {hasChildren ? <Folder size={12} /> : <Hash size={12} />}
                   <span className="tag-tree-label">{node.name}</span>
                   <span className="tag-count">{count}</span>
+                  {onRenameTag && (
+                    <span
+                      className="tag-row-action"
+                      role="button"
+                      aria-label={`重命名标签 ${node.fullPath}`}
+                      title="重命名 / 合并标签"
+                      onClick={(e) => { void handleRename(e, node.fullPath); }}
+                    >
+                      <Pencil size={11} />
+                    </span>
+                  )}
                 </button>
               </div>
             );

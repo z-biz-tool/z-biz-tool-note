@@ -89,6 +89,13 @@ export interface Backlink {
   preview: string;
 }
 
+/** 未链接提及：正文里纯文本提到本篇标题、但还没用 [[链接]] 包起来的笔记 */
+export interface UnlinkedMention {
+  noteId: string;
+  title: string;
+  preview: string;
+}
+
 export interface Command {
   id: string;
   title: string;

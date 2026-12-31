@@ -129,6 +129,73 @@ export function setFrontmatterAliases(raw: string, aliases: string[]): string {
   return setFrontmatterList(raw, 'aliases', aliases, sanitizeAlias);
 }
 
+/**
+ * 全局重命名标签（含合并）：把 oldTag 改名成 newTag，子树前缀一起走。
+ *
+ * 口径与 extractTagsSmart / extract_tags 一致（改一边必须同步另一边）：
+ * - frontmatter `tags:` 里 `old` → `new`、`old/child` → `new/child`
+ * - 正文 `#old` / `#old/child` token 同样替换；代码围栏内、行首标题、纯数字开头不动
+ * - token 两端被剥掉的标点（`#work,` 里的逗号）原样保留
+ *
+ * 返回替换后的全文；没有命中任何一处时原样返回（调用方可以据此跳过写盘）。
+ */
+export function renameTagInContent(raw: string, oldTag: string, newTag: string): string {
+  const old = oldTag.trim();
+  const next = newTag.trim();
+  if (!old || !next || old === next) return raw;
+  const oldPrefix = old + '/';
+  const renameOne = (t: string): string =>
+    t === old ? next : t.startsWith(oldPrefix) ? next + t.slice(old.length) : t;
+
+  let out = raw;
+  // ── frontmatter ──
+  const { data } = parseFrontmatter(raw);
+  const rawTags = data.tags;
+  const tagList = Array.isArray(rawTags)
+    ? rawTags.map(String).filter(Boolean)
+    : typeof rawTags === 'string' && rawTags
+      ? [rawTags]
+      : [];
+  if (tagList.length) {
+    const renamed = tagList.map(renameOne);
+    if (renamed.some((t, i) => t !== tagList[i])) out = setFrontmatterTags(out, renamed);
+  }
+
+  // ── 正文 token ──
+  const fmBlock = frontmatterBlock(out);
+  const body = out.slice(fmBlock.length);
+  let fenceOpen: string | null = null;
+  const bodyLines = body.split('\n');
+  for (let i = 0; i < bodyLines.length; i++) {
+    const line = bodyLines[i];
+    const trimmed = line.trimStart();
+    const marker = /^(`+|~+)/.exec(trimmed)?.[1] ?? '';
+    if (fenceOpen) {
+      if (marker === fenceOpen && trimmed.slice(marker.length).trim() === '') fenceOpen = null;
+      continue;
+    }
+    if (marker) {
+      fenceOpen = marker;
+      continue;
+    }
+    // 按空白保留分隔符切：标签 token 之外的缩进、行尾标点一个字节都不动
+    bodyLines[i] = line.replace(/(^|\s)([^ \t]*)/g, (whole, sep: string, word: string) => {
+      if (!word.startsWith('#') || word.length < 2) return whole;
+      const rest = word.slice(1);
+      const first = rest[0] ?? '';
+      if (!first || /\s/.test(first) || !TAG_FIRST_OK.test(first)) return whole;
+      const tag = trimTagEdges(rest);
+      if (!tag || [...tag].length >= 20) return whole;
+      const renamed = renameOne(tag);
+      if (renamed === tag) return whole;
+      // tag 是 rest 的首尾剥标点后的子串：定位它在 rest 里的位置，两端分别保留
+      const lead = rest.length - rest.replace(/^[^\p{L}\p{N}_-]+/u, '').length;
+      return sep + '#' + rest.slice(0, lead) + renamed + rest.slice(lead + tag.length);
+    });
+  }
+  return fmBlock + bodyLines.join('\n');
+}
+
 /** 行式 YAML 解析：仅支持 key: value、数组内联、数组多行三种形态 */
 function parseYamlBlock(yaml: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};

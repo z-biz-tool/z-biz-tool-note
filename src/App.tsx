@@ -45,7 +45,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { PanelHeader } from './components/PanelHeader';
 import { ListTree, Link2, Sparkles, Network, FileText, ScanSearch, FilePlus, FolderOpen, Save, SaveAll, FileDown, FileCode, Calendar, Mic, History, Undo2, Redo2, Scissors, Copy, ClipboardPaste, Frame, PanelLeft, Code, Palette, Command as CommandIcon, BookOpen, HelpCircle, Settings2, ChevronLeft, ChevronRight, Minus, X, Search, Eye, AlignCenter, Maximize2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { Note, ThemeName, EditorMode, HeadingItem, Command, GraphNode, GraphLink, AIConfig, AIMessage, Template, Tag, Backlink, Config } from './types';
+import type { Note, ThemeName, EditorMode, HeadingItem, Command, GraphNode, GraphLink, AIConfig, AIMessage, Template, Tag, Backlink, UnlinkedMention, Config } from './types';
 import type { AIAction } from './components/AIPanel';
 
 // 懒加载重型组件
@@ -59,7 +59,7 @@ import { BUILTIN_TEMPLATES, applyTemplate, dailyNotePath, todayTitle } from './l
 import { walStore, shouldCreateBackup, markBackedUp, type WalEntry } from './hooks/useAutoSave';
 import { RecoveryBanner } from './components/RecoveryBanner';
 import { useFileWatcher, useNoteUpdated } from './hooks/useFileWatcher';
-import { parseFrontmatter, setFrontmatterAliases, setFrontmatterTags, stripFrontmatter, withFrontmatter } from './lib/frontmatter';
+import { parseFrontmatter, renameTagInContent, setFrontmatterAliases, setFrontmatterTags, stripFrontmatter, withFrontmatter } from './lib/frontmatter';
 import { normalizeEmptyTaskItems } from './lib/markdownWrite';
 import { decideExternalChange, selfWriteOf } from './lib/selfWrites';
 import { applySavedSnapshot, createNoteSaver, sameNote } from './lib/noteSave';
@@ -231,6 +231,7 @@ const App = () => {
   const [tags, setTags] = useState<Tag[]>([]);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
+  const [unlinkedMentions, setUnlinkedMentions] = useState<UnlinkedMention[]>([]);
   const [showBacklinks, setShowBacklinks] = useState(false);
   // 元数据行（标签/别名）：默认收起 —— 头部四行压成三行的空间就是它换的；
   // 右缘工具栏 # 按钮随时展开（记忆住上次选择，不跟主题/面板状态走）
@@ -781,6 +782,7 @@ const App = () => {
   const refreshBacklinks = useCallback(async () => {
     if (!currentNote || !currentDir) {
       setBacklinks([]);
+      setUnlinkedMentions([]);
       return;
     }
     const result = await electronAPI.invoke('find-backlinks', currentDir, currentNote.title, currentNote.filePath || '');
@@ -788,6 +790,13 @@ const App = () => {
       setBacklinks(result.backlinks);
     } else {
       setBacklinks([]);
+    }
+    // 未链接提及：标题以纯文本出现、还没 [[链接]] 的笔记（尽力而为，失败不影响反链）
+    try {
+      const unlinked = await electronAPI.invoke('find-unlinked-mentions', currentDir, currentNote.title, currentNote.filePath || '');
+      setUnlinkedMentions(unlinked?.success && unlinked.mentions ? unlinked.mentions : []);
+    } catch {
+      setUnlinkedMentions([]);
     }
   }, [currentNote, currentDir]);
 
@@ -2175,6 +2184,48 @@ const App = () => {
     setActiveTag(prev => prev === tag ? null : tag);
   }, []);
 
+  // 重命名/合并标签：对每一篇受影响笔记做「读 → 纯函数改写 → 原子写」，
+  // 并同步打开着的标签内容（不然后续自动保存会把旧标签写回去）。
+  // 先 flush 未保存改动：否则随后的读-改-写会覆盖掉用户刚打的字。
+  const handleRenameTag = useCallback(async (oldTag: string, newTag: string, paths: string[]) => {
+    if (!oldTag || !newTag || oldTag === newTag || paths.length === 0) return;
+    await flushAllDirtyRef.current?.();
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const p of paths) {
+      try {
+        const res = mustSucceed(await readFile(p));
+        const before = typeof res.content === 'string' ? res.content : '';
+        const after = renameTagInContent(before, oldTag, newTag);
+        if (after === before) { skipped++; continue; }
+        await writeFile(p, after);
+        // 内存里的标签内容跟着换（标签页开着时别让它记住旧内容，否则下次保存又写回去了）
+        setOpenTabs(prev => prev.map(t => (t.filePath === p ? { ...t, content: after, isDirty: false } : t)));
+        setSplitNote(prev => (prev && prev.filePath === p ? { ...prev, content: after, isDirty: false } : prev));
+        if (isMarkdownPath(p)) void indexNote(p);
+        updated++;
+      } catch (e) {
+        console.warn('[note] 重命名标签改写文件失败:', p, e);
+        failed++;
+      }
+    }
+    // 当前筛选着的标签跟着改名，否则筛选会突然空掉
+    setActiveTag(prev => {
+      if (!prev) return prev;
+      if (prev === oldTag) return newTag;
+      if (prev.startsWith(oldTag + '/')) return newTag + prev.slice(oldTag.length);
+      return prev;
+    });
+    refreshNoteIndex();
+    refreshFileTree();
+    if (failed > 0) {
+      showToast(`标签已改名：更新 ${updated} 篇，失败 ${failed} 篇`, 'error');
+    } else {
+      showToast(`已把 #${oldTag} 改名为 #${newTag}（更新 ${updated} 篇${skipped ? `，${skipped} 篇无需改动` : ''}）`, 'success');
+    }
+  }, [readFile, writeFile, refreshNoteIndex, refreshFileTree, showToast]);
+
   // 右侧面板"宽/窄"切换：窄 = 300px(可拖拽微调)；宽 = 占满除侧边栏外的剩余宽度(隐藏编辑器)
   const toggleRightPanelWide = useCallback(() => {
     setRightPanelWide(prev => {
@@ -2253,6 +2304,7 @@ const App = () => {
         tags={tags}
         onTagClick={handleTagClick}
         activeTag={activeTag}
+        onRenameTag={(oldTag, newTag, paths) => { void handleRenameTag(oldTag, newTag, paths); }}
         onOpenSettings={() => setShowSettings(true)}
         onOpenAI={() => setShowAIPanel(true)}
         onOpenAsk={() => setShowAskPanel(true)}
@@ -2509,6 +2561,31 @@ const App = () => {
                 ))
               )}
             </div>
+            {unlinkedMentions.length > 0 && (
+              <div className="unlinked-mentions">
+                <div className="unlinked-head">
+                  <span>未链接提及 {unlinkedMentions.length}</span>
+                  <span className="unlinked-head-hint">提到了标题但还没链接</span>
+                </div>
+                {unlinkedMentions.map(m => (
+                  <button
+                    key={m.noteId}
+                    className="backlink-item"
+                    onClick={() => {
+                      handleOpenFile(m.noteId);
+                      setShowBacklinks(false);
+                    }}
+                    title={m.noteId}
+                  >
+                    <div className="backlink-title">
+                      <FileText size={13} />
+                      <span>{m.title}</span>
+                    </div>
+                    <div className="backlink-snippet">{m.preview}</div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </>
       )}

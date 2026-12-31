@@ -597,7 +597,60 @@ async fn markdown_notes_cover_both_extensions() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 正文 #tag 收紧规则（2026-11-01）真值表。
+/// 未链接提及：标题以纯文本出现但没 [[链接]] 的笔记要被找出来；
+/// 已经链接的、代码围栏里的、词边界不对的都不能报。
+#[test]
+fn unlinked_mentions_finds_plain_text_mentions() {
+    let dir = tempdir();
+    atomic_write_str(&dir.join("Target.md"), "# Target\n\n正文。\n").unwrap();
+    atomic_write_str(
+        &dir.join("plain.md"),
+        "# Plain\n\n参考了 Target 的结构，挺有用。\n",
+    )
+    .unwrap();
+    atomic_write_str(&dir.join("linked.md"), "# Linked\n\n看 [[Target]] 这篇。\n").unwrap();
+    atomic_write_str(
+        &dir.join("Codex.md"),
+        "# Codex\n\n这里只提 Codex 不相关。\n",
+    )
+    .unwrap();
+    atomic_write_str(&dir.join("fenced.md"), "# Fenced\n\n```\nTarget\n```\n").unwrap();
+
+    let index_store = crate::index::IndexStore::open_in(&dir).unwrap();
+    let dir_str = dir.to_string_lossy().to_string();
+    let target = dir.join("Target.md").to_string_lossy().to_string();
+    // 索引为空 → 走整树扫描兜底路径
+    let mentions =
+        crate::commands::find_unlinked_mentions_blocking(&dir_str, "Target", &target, &index_store)
+            .expect("find_unlinked_mentions");
+    let paths: Vec<&str> = mentions.iter().map(|m| m.file_path.as_str()).collect();
+    assert!(
+        paths.iter().any(|p| p.ends_with("plain.md")),
+        "纯文本提及应命中 plain.md：{:?}",
+        paths
+    );
+    assert!(
+        !paths.iter().any(|p| p.ends_with("linked.md")),
+        "已用 [[双链]] 链接的不算未链接提及：{:?}",
+        paths
+    );
+    assert!(
+        !paths.iter().any(|p| p.ends_with("Codex.md")),
+        "词边界不对（Codex）不应算 Code/Target 外的误命中：{:?}",
+        paths
+    );
+    assert!(
+        !paths.iter().any(|p| p.ends_with("fenced.md")),
+        "代码围栏内的字不算提及：{:?}",
+        paths
+    );
+    assert!(
+        !paths.iter().any(|p| p.ends_with("Target.md")),
+        "自引用不应出现：{:?}",
+        paths
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
 /// 修复前标签面板被代码碎片淹没：色号 #0000ff、shell 注释 #0、#include、
 /// `000;\n` 这类代码碎块全被当成标签。规则：
 /// ① 代码围栏内的 # 一律不算；② # 后首字符必须是字母/汉字/下划线；③ # 后带空格是标题。
